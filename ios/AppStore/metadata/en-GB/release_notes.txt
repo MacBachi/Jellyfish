@@ -1,1 +1,7 @@
-First release.
+- Firmware updates over the air: the app fetches the newest signed firmware and sends it to every jelly. A jelly checks the signature and goes back to its old firmware if the new one does not start.
+- Blink a single jelly from the list to find it.
+- Sound sensitivity for the whole bloom and a trim for each jelly's microphone.
+- The jellies share the beat, so the whole bloom pulses together.
+- New modes, among them Relay 4/4, which walks from jelly to jelly once per bar.
+- The filament switch is in the app now.
+- The app reconnects on its own after the jellies' network restarts.

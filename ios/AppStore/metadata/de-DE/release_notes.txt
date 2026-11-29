@@ -1,1 +1,7 @@
-Erste Version.
+- Firmware-Updates über WLAN: Die App holt die neueste signierte Firmware und spielt sie auf jede Qualle. Die Qualle prüft die Signatur und kehrt zur alten Firmware zurück, wenn die neue nicht startet.
+- Einzelne Qualle in der Liste blinken lassen, um sie zu finden.
+- Empfindlichkeit für den ganzen Schwarm und ein Abgleich für das Mikrofon jeder Qualle.
+- Die Quallen teilen sich den Takt, so pulsiert der ganze Schwarm gemeinsam.
+- Neue Modi, darunter Relay 4/4, das einmal pro Takt von Qualle zu Qualle wandert.
+- Der Schalter für die Filamente ist jetzt auch in der App.
+- Die App verbindet sich von selbst neu, wenn das Netz der Quallen neu startet.
