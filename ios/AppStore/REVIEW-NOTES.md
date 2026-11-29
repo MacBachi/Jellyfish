@@ -1,5 +1,27 @@
 # App Review notes
 
+## Notes field since 1.2.0
+
+The short text that sits in the "Notes" field of App Review Information since version 1.2.0
+(submitted 2026-11-29). It replaced the questionnaire answer further down, whose section 4 said
+the app never goes online; since 1.2.0 it downloads lamp firmware from GitHub.
+
+```text
+JellyFloat is the remote control for DIY LED jellyfish lamps (Raspberry Pi Pico 2 W, open-source firmware: github.com/MacBachi/Jellyfish). The lamps open their own Wi-Fi network; the app sets mode, brightness and colour for all of them at once.
+
+Testing without hardware: launch the app, then tap "No jellyfish yet? Try the demo bloom" on the first sheet (also in Settings). The app then drives a simulated group of lamps. With real lamps, "Join" switches Wi-Fi via NEHotspotConfiguration, and iOS asks for local network access.
+
+No account, login, purchases, ads, analytics or third-party SDKs. The app collects no data.
+
+Network use:
+- Lamp control: short text lines over UDP to 192.168.4.1:4210 on the lamps' network.
+- New in 1.2.0, firmware updates for the lamps: "Download the newest firmware" (Jellies tab) fetches the latest signed firmware file from the project's public GitHub releases. The app sends it over HTTP to a lamp, which verifies the ECDSA signature before installing it. The firmware runs only on the lamp's microcontroller; the app downloads no code for itself and its features do not change (Guideline 2.5.2). No user data is sent.
+
+Same behaviour in every region; English and German UI. All code and artwork are the developer's own; the project is MIT-licensed and builds on the Sheffield-by-the-Sea Jellyfish project.
+```
+
+## Questionnaire answer (first submission, 1.1.0)
+
 The English text below answers Apple's Guideline 2.1 "Information Needed" questionnaire, which
 every new developer account gets on its first submission. It belongs in two places: the reply to
 the review message, and the "Notes" field of App Review Information, where it stays for later
