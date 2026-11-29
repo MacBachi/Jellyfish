@@ -280,17 +280,36 @@ final class AppModel: ObservableObject {
             guard case .lost = connection else { lostSince = nil; pruneRoster(now); return }
             if lostSince == nil { lostSince = now }
             // Lost for a while: the phone has probably left the jelly Wi-Fi (an AP election
-            // takes up to two minutes). Join again once per loss, the usual way.
+            // takes up to two minutes). Join again once per loss, without tearing anything
+            // down: the socket keeps being renewed and the roster stays (an update in progress
+            // looks the restarted jelly up there), whatever the join's outcome.
             if let since = lostSince, now.timeIntervalSince(since) > 20, !rejoinTriedForThisLoss, linkStatus != .denied,
                settings.joinOnForeground, !settings.autoJoinPaused, !skipAutoJoinUntilBackground {
                 rejoinTriedForThisLoss = true
-                stop()
-                autoJoinIfWanted()
-                return
+                if settings.askBeforeJoining {
+                    if !showJoinPrompt && !showJoinDeclined { showJoinPrompt = true }
+                } else {
+                    Task { await self.rejoinInPlace() }
+                }
             }
             reconnect(now)
         default:
             break
+        }
+    }
+
+    /// Join the jelly Wi-Fi again while the link stays up, for a loss that lasted.
+    private func rejoinInPlace() async {
+        let outcome = await NetworkJoiner.join(ssid: settings.ssid, password: settings.password, joinOnce: !settings.stayConnectedInBackground)
+        guard case .lost = connection else { return } // healed meanwhile, or stopped
+        switch outcome {
+        case .joined, .alreadyConnected:
+            lastReconnectAt = .distantPast
+            reconnect(Date())
+        case .denied:
+            skipAutoJoinUntilBackground = true
+        case .unavailable, .failed:
+            break // the network may still be electing its AP; the socket keeps trying
         }
     }
 

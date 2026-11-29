@@ -287,6 +287,10 @@ final class FirmwareUpdates: ObservableObject {
                 if let now = locate(), RosterEntry.isValidIPv4(now), now != ip { addresses.insert(now, at: 0) }
                 for address in addresses {
                     guard (try? await confirmIdentity(address, id)) != nil, let now = try? await status(of: address) else { continue }
+                    if now.running != runningBefore && now.trial == true && !now.error.isEmpty {
+                        // It runs, but could not confirm itself: it may fall back on the next restart.
+                        throw UpdateError.message(now.error)
+                    }
                     if now.running != runningBefore && now.trial != true && now.state != "rebooting" {
                         UserDefaults.standard.removeObject(forKey: resumeKey)
                         jellyInfo[id] = now

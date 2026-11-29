@@ -11,7 +11,7 @@
 
 #define MEM_LIBC_MALLOC 0 // required by the threadsafe_background arch
 #define MEM_ALIGNMENT 4
-#define MEM_SIZE 8000
+#define MEM_SIZE 16000 // room for the copies of the generated web answers, see below
 #define MEMP_NUM_UDP_PCB 4
 #define MEMP_NUM_TCP_PCB 8          // a phone's browser opens a few connections at once
 #define MEMP_NUM_TCP_PCB_LISTEN 2
@@ -56,5 +56,11 @@
 #define LWIP_HTTPD_CGI 0
 #define LWIP_HTTPD_MAX_REQUEST_URI_LEN 63
 #define HTTPD_MAX_RETRIES 8
+// httpd hands file data to TCP without copying it, so the bytes must stay put until they are
+// acknowledged. True for the files in flash; not for the generated answers (state, frame,
+// update status), whose buffers go back to their pool when httpd closes the file, which can
+// be before a retransmission. Copy those.
+#define HTTP_IS_DATA_VOLATILE(hs) \
+    (((hs)->handle != NULL && ((hs)->handle->flags & FS_FILE_FLAGS_CUSTOM) != 0) ? TCP_WRITE_FLAG_COPY : 0)
 
 #endif

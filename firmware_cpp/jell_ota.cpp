@@ -116,6 +116,16 @@ namespace
     // trial boot is unconfirmed it holds the image the bootrom falls back to.
     bool target_is_free() { return !g_buy_pending && !g_buy_failed; }
 
+    // Anything that writes the target checks again: a begin may have slipped in just before
+    // the trial run was found out to be unconfirmed.
+    bool may_write_target()
+    {
+        if (target_is_free())
+            return true;
+        fail("the other partition is the fallback of an unconfirmed update");
+        return false;
+    }
+
     void erase_target_head()
     {
         g_erase_head_pending = false;
@@ -189,6 +199,11 @@ namespace
             g_chunk_ready = false;
             return; // refused in chunk() already; nothing to do
         }
+        if (!may_write_target())
+        {
+            g_chunk_ready = false;
+            return;
+        }
         if (off == 0)
         {
             // The first chunk waits in RAM; sector 0 was erased by begin.
@@ -222,6 +237,8 @@ namespace
         const uint8_t* image = raw_flash(target_offset());
         printf("ota: %lu bytes in partition %d, checking the signature\n", (unsigned long)g_size, target_partition());
 
+        if (!may_write_target())
+            return;
         const int flags_at = image_type_flags_at(g_head, g_head_len);
         if (flags_at < 0)
         {
@@ -272,21 +289,25 @@ namespace
 
     void buy_if_due()
     {
-        if (!g_buy_pending)
+        if (!g_buy_pending || g_buy_failed)
             return;
         if (time_us_64() - g_boot_us < 5000000 || g_core1_frames < 100)
             return;
-        g_buy_pending = false;
+        // g_buy_pending stays set until the buy has succeeded: until then a begin is refused
+        // and the other partition, our fallback, stays untouched.
         BuyOp op = {BOOTROM_OK};
         const int lock = JellFlash::safe_execute(do_buy, &op);
         const int rc = lock != PICO_OK ? lock : op.rc;
         if (rc != BOOTROM_OK)
         {
-            // Keep the old image: the bootrom may still need it on the next restart.
+            // Keep the old image: the bootrom may still need it on the next restart. The status
+            // keeps saying "trial", so the app does not report the update as done.
             g_buy_failed = true;
+            g_error = "could not confirm the new firmware; it may go back to the old one on the next restart";
             printf("ota: confirming the update failed (%d); no new update until a restart\n", rc);
             return;
         }
+        g_buy_pending = false;
         const int other = g_running == 0 ? 1 : 0;
         const FlashOp retire = {offset_of(other), nullptr, 0};
         flash_op(retire);
@@ -344,8 +365,8 @@ bool OTA::begin(const char* args)
         return false;
     if (!target_is_free())
     {
-        g_error = g_buy_pending ? "still confirming the last update; try again in a few seconds"
-                                : "the last update is not confirmed; restart the jelly first";
+        g_error = g_buy_failed ? "the last update is not confirmed; restart the jelly first"
+                               : "still confirming the last update; try again in a few seconds";
         return false;
     }
     char* end;

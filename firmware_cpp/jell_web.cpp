@@ -66,9 +66,9 @@ namespace
     // ---- response buffers
     // The generated files come from fixed buffers, not malloc: these callbacks run in lwIP's
     // interrupt, and malloc takes a lock the main loop may be holding (mbedtls allocates all
-    // through a signature check), which would hang core 0 for good. httpd sends the data
-    // without copying it, so each buffer stays taken until httpd closes the file, and free
-    // buffers are handed out in turn rather than the same one again at once.
+    // through a signature check), which would hang core 0 for good. TCP gets a copy of these
+    // answers (HTTP_IS_DATA_VOLATILE in lwipopts.h), so a buffer is free again as soon as
+    // httpd closes the file.
     template <size_t SIZE, int COUNT>
     struct Pool
     {
