@@ -47,6 +47,53 @@ entries start where the fork diverged.
   still stays dark.
 
 ### Fixed
+- Updates over the air: a transfer that failed (a bad signature, a broken connection, a new
+  begin) left a complete image without the trial flag in the spare partition, which the
+  bootrom could have started on a later power-up, unsigned and with no way back. The image's
+  first sector now stays in RAM until the signature checks out and is only then written,
+  marked for a trial run; the start of the spare partition is erased when an update begins
+  and whenever one fails. No update starts while the last one is still unconfirmed, so the
+  image a trial run falls back to is never touched. Confirming a trial run happens with
+  core 1 locked out of flash.
+- The web server took memory with malloc inside lwIP's interrupt. If that landed while the
+  main loop was inside malloc (a signature check does so constantly), core 0 hung and the
+  watchdog restarted the jelly. Answers now come from fixed buffers; when all are busy the
+  jelly answers 503 instead of a misleading 404.
+- An upload cut off mid-body was taken for a whole chunk, after which every further chunk
+  was refused until a restart; a reset connection kept the upload slot taken for good. Only
+  complete bodies count now (for commands too), and stale slots are freed.
+- `nan` and `inf` in a command (BRIGHT, HUE, CYCLE, SENS, TRIM, TEMPO, a HELLO) got past every
+  range check, spread through STATE to the whole bloom, broke the status JSON of every jelly
+  and could leave the sound modes stuck until a restart. Such numbers are refused now, and a
+  station clamps the AP's STATE like its own commands.
+- Writing the Find My key could cut an LED push short; every flash write now waits for core 1
+  to finish its frame. The tempo console line could show an age of years.
+- App: hardening and stability.
+  - A garbled or hostile line from the network (a NaN, infinity, a huge number, a broken
+    address) could crash the app on every phone at once; every number is now checked and
+    clamped, and addresses must be plain IPv4.
+  - After the AP restarted, the app stopped receiving until it had been in the background. A
+    silent link now gets a fresh socket every 5 s, "Looking for the bloom" gives up after 10 s
+    with a reason, and a refused local-network permission says so.
+  - Coming back from a short trip to the background (under 12 s, or with "stay on the jelly
+    network" on) reconnects without asking again.
+  - The "join automatically?" question after "Not now" could be swallowed while the join sheet
+    slid away, which blocked joining until the app restarted. Swiping the sheet away now
+    counts as "Not now".
+  - The jelly list drops jellies gone for 45 s, and a row of the former AP no longer points at
+    the new AP's address (its update button could have hit the wrong jelly).
+  - Updates over the air: a jelly out of reach for a moment is no longer marked "needs USB";
+    a second tap no longer starts a second transfer; the screen stays on during a transfer;
+    an update only resumes the very image it started with; the app checks it talks to the
+    right jelly; a restart that raced the last poll no longer reads as a failure, and the app
+    waits until the jelly runs the new firmware and has confirmed it.
+  - The phone's clock follows the AP's from the least delayed of the last 16 STATE lines,
+    instead of jumping on every 50 ms of Wi-Fi delay; the virtual jelly no longer stutters.
+  - The sensitivity slider is hidden while the AP runs firmware without SENS (it snapped back
+    to ×1.00 every second), the filament switch reads "off" from old firmware like the
+    firmware itself, and a remembered password survives a launch before the first unlock.
+  - The virtual jelly draws its glow with gradients instead of a blur per LED, and changes the
+    interface does not show no longer redraw every screen ten times a second.
 - Relay never pulsed on the AP or on a jelly on its own, and stations disagreed about whose
   turn it was: each counted the beats it happened to receive since boot. The AP now numbers
   its beats (`BEAT <n>`) and carries the count in STATE, every jelly adopts it, and a jelly

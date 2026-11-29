@@ -61,6 +61,8 @@ enum Field {
 
     static func noise(_ p: SIMD3<Double>, scale: Double = 1, time: Double = 0) -> Double {
         let x = p.x * scale + time, y = p.y * scale, z = p.z * scale
+        // Int(_:) traps on NaN, infinity and anything beyond Int's range.
+        guard abs(x) < 1e15, abs(y) < 1e15, abs(z) < 1e15 else { return 0 }
         let x0 = Int(floor(x)), y0 = Int(floor(y)), z0 = Int(floor(z))
         let tx = fade(x - Double(x0)), ty = fade(y - Double(y0)), tz = fade(z - Double(z0))
         let i00 = lerp(hash(x0, y0, z0), hash(x0 + 1, y0, z0), tx)
@@ -88,6 +90,7 @@ func paletteHue(slot: Int, time: Double, cyclePeriod: Double, cycle: Bool) -> Do
     let period = max(cyclePeriod, 1)
     let blend = min(2.0, period * 0.5)
     let phase = time / period
+    guard abs(phase) < 1e15 else { return JellyPalette.hues[s % n] }
     let step = Int(floor(phase))
     let within = (phase - Double(step)) * period
     let from = (((s + step) % n) + n) % n
@@ -327,6 +330,7 @@ final class JellyEngine {
 
     private func advanceDrops(_ pos: inout [Double], speed: Double, dt: Double, h: Double, s: Double, v: Double) {
         for t in pos.indices where pos[t] >= 0 {
+            guard pos[t].isFinite else { pos[t] = -1; continue }
             setSpoke(t, Int(pos[t]), h, s, v)
             pos[t] += speed * dt
             if pos[t] >= Double(JellyLayout.tentacleLEDsConfigured) { pos[t] = -1 }

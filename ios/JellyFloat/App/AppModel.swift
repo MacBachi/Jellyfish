@@ -29,35 +29,66 @@ final class AppModel: ObservableObject {
     let settings = AppSettings()
     @Published private(set) var connection: Connection = .idle
     @Published private(set) var state = JellyState()
+    /// False while the AP runs firmware before 1.2.0, which has no bloom-wide sensitivity.
+    @Published private(set) var sensitivitySupported = true
     @Published private(set) var slot = -1
     @Published private(set) var apID: String?
     @Published private(set) var roster: [RosterEntry] = []
-    @Published private(set) var audio = AudioLevels()
-    @Published private(set) var beatCount = 0
-    /// The AP's tempo (TEMPO line), nil until it sent one.
-    @Published var networkTempo: NetworkTempo? = nil
-    @Published private(set) var lastBeatAt: Date?
-    @Published private(set) var identStartUs: Int64 = 0
-    @Published private(set) var lastHeardAt: Date?
-    @Published private(set) var linkStatus = ""
+    @Published private(set) var linkStatus: LinkStatus = .none
     @Published var showJoinPrompt = false
     /// The join was cancelled: ask whether to stop joining automatically for a while.
     @Published var showJoinDeclined = false
+    @Published var joinError: String?
+    @Published private(set) var engine: JellyEngine
+    /// What the playlist plays right now (or the mode itself); depends on time, so a 1 s timer
+    /// refreshes it rather than every redraw.
+    @Published private(set) var effectiveMode: JellyMode = .micField
+
+    // Read only by the virtual jelly's frame (pulled 30 times a second by its TimelineView), so
+    // not @Published: these change 10 to 20 times a second and would otherwise redraw every view.
+    private(set) var audio = AudioLevels()
+    private(set) var beatCount = 0
+    private(set) var networkTempo: NetworkTempo?
+    private(set) var identStartUs: Int64 = 0
+    private(set) var lastHeardAt: Date?
+
     /// Set by a cancelled join, cleared when the app goes to the background. iOS' own join
     /// dialog makes the app inactive and active again; without this, cancelling it would
     /// start the next attempt at once, over and over.
     private var skipAutoJoinUntilBackground = false
-    @Published var joinError: String?
+    /// The join sheet was answered with a button (not swiped away).
+    private var joinPromptHandled = false
+    /// "Not now" in the sheet: ask about pausing once the sheet is gone. Presenting the dialog
+    /// while the sheet is still sliding away fails silently on iOS 16 and 17.
+    private var declineDialogPending = false
 
-    @Published private(set) var engine: JellyEngine
     private var timeSync = TimeSync()
     private var transport: JellyTransport?
-    private var helloTask: Task<Void, Never>?
+    private var tickTask: Task<Void, Never>?
     private var pendingBeat = false
-    private var seenBeats = 0
+    private var connectStartedAt = Date()
+    private var lastReconnectAt = Date.distantPast
+    /// Back from a short trip to the background: reconnected without asking. If the bloom does
+    /// not answer, the phone has left its Wi-Fi meanwhile and the usual join flow takes over.
+    private var resumedSilently = false
+    private var backgroundedAt: Date?
+    private var wasOnNetworkWhenBackgrounded = false
+    /// When the current loss of the bloom began, and whether a Wi-Fi rejoin has been tried for
+    /// it. A new socket heals a restarted AP; when iOS has dropped the jelly network meanwhile
+    /// (it does for a join-once network the AP vanished from), only joining again helps.
+    private var lostSince: Date?
+    private var rejoinTriedForThisLoss = false
 
     init() {
         engine = JellyEngine(layout: JellyLayout(ringLEDs: settings.virtualRingLEDs))
+        Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                let m = JellyEngine.effectiveMode(self.state.mode, masterUs: self.masterNowUs)
+                if m != self.effectiveMode { self.effectiveMode = m }
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
     }
 
     // MARK: lifecycle
@@ -65,24 +96,53 @@ final class AppModel: ObservableObject {
     func scenePhaseChanged(_ phase: ScenePhase) {
         switch phase {
         case .active:
-            if connection.isLive { return }
+            // A Keychain read during prewarming (before the first unlock) comes back empty.
+            settings.reloadPasswordIfNeeded()
+            let wasOnNetwork = wasOnNetworkWhenBackgrounded, away = backgroundedAt.map { Date().timeIntervalSince($0) }
+            wasOnNetworkWhenBackgrounded = false; backgroundedAt = nil
+            switch connection {
+            case .connected, .demo, .connecting, .joiningWiFi, .lost: return // live, or healing by itself
+            default: break
+            }
             if settings.demoMode { startDemo(); return }
-            guard settings.joinOnForeground, !settings.autoJoinPaused, !skipAutoJoinUntilBackground,
-                  connection != .joiningWiFi, !showJoinPrompt, !showJoinDeclined else { return }
-            if settings.askBeforeJoining { showJoinPrompt = true } else { Task { await joinAndConnect() } }
+            // iOS keeps a join-once network for about 15 s after the app leaves the foreground.
+            if wasOnNetwork, let away, settings.stayConnectedInBackground || away < 12 {
+                startNetwork()
+                resumedSilently = true
+                return
+            }
+            autoJoinIfWanted()
         case .background:
             skipAutoJoinUntilBackground = false
+            rejoinTriedForThisLoss = false
+            showJoinDeclined = false
+            declineDialogPending = false
+            switch connection {
+            case .connected, .connecting, .lost: wasOnNetworkWhenBackgrounded = true
+            default: wasOnNetworkWhenBackgrounded = false
+            }
+            backgroundedAt = Date()
             stop()
         default: break
         }
     }
 
+    private func autoJoinIfWanted() {
+        guard settings.joinOnForeground, !settings.autoJoinPaused, !skipAutoJoinUntilBackground,
+              connection != .joiningWiFi, !showJoinPrompt, !showJoinDeclined else { return }
+        if settings.askBeforeJoining { showJoinPrompt = true } else { Task { await joinAndConnect() } }
+    }
+
     /// Join the configured Wi-Fi (system dialog), then start talking to the AP jelly.
     func joinAndConnect() async {
+        guard connection != .joiningWiFi else { return }
+        if showJoinPrompt { joinPromptHandled = true }
         showJoinPrompt = false
         joinError = nil
+        stop()
         connection = .joiningWiFi
         let outcome = await NetworkJoiner.join(ssid: settings.ssid, password: settings.password, joinOnce: !settings.stayConnectedInBackground)
+        guard connection == .joiningWiFi else { return } // stopped meanwhile
         switch outcome {
         case .joined, .alreadyConnected:
             settings.autoJoinPausedUntil = nil
@@ -99,9 +159,30 @@ final class AppModel: ObservableObject {
     /// The user said no to joining (our prompt or iOS' dialog): no new attempt until the app
     /// has been in the background, and the choice to pause or switch off joining automatically.
     func declineJoin() {
-        showJoinPrompt = false
         skipAutoJoinUntilBackground = true
-        if settings.joinOnForeground { showJoinDeclined = true }
+        if showJoinPrompt {
+            joinPromptHandled = true
+            declineDialogPending = settings.joinOnForeground
+            showJoinPrompt = false // the dialog follows in joinPromptDismissed()
+        } else if settings.joinOnForeground {
+            showJoinDeclined = true
+        }
+    }
+
+    /// The join sheet is gone, by a button or swiped down. Swiping counts as "Not now".
+    func joinPromptDismissed() {
+        if !joinPromptHandled {
+            skipAutoJoinUntilBackground = true
+            declineDialogPending = settings.joinOnForeground
+        }
+        joinPromptHandled = false
+        guard declineDialogPending else { return }
+        declineDialogPending = false
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard let self, !self.showJoinPrompt, !self.connection.isLive else { return }
+            self.showJoinDeclined = true
+        }
     }
 
     func pauseAutoJoin(hours: Double) {
@@ -117,15 +198,23 @@ final class AppModel: ObservableObject {
 
     /// Skip the Wi-Fi step (already on the network, or joined by hand) and just connect.
     func connectWithoutJoining() {
+        if showJoinPrompt { joinPromptHandled = true }
         showJoinPrompt = false
         startNetwork()
+    }
+
+    /// "No jellyfish yet?" in the join sheet.
+    func chooseDemo() {
+        if showJoinPrompt { joinPromptHandled = true }
+        showJoinPrompt = false
+        settings.demoMode = true
+        startDemo()
     }
 
     func startDemo() {
         stop()
         connection = .demo
-        let demo = DemoJelly()
-        attach(demo)
+        attach(DemoJelly())
     }
 
     private func startNetwork() {
@@ -136,43 +225,97 @@ final class AppModel: ObservableObject {
 
     private func attach(_ t: JellyTransport) {
         transport = t
+        lastHeardAt = nil
+        connectStartedAt = Date()
+        lastReconnectAt = Date()
         t.onLine = { [weak self] line, at in self?.handle(line, receivedAtUs: at) }
-        t.onStatus = { [weak self] s in self?.linkStatus = s }
+        t.onStatus = { [weak self] s in
+            guard let self, self.linkStatus != s else { return }
+            self.linkStatus = s
+        }
         t.connect()
-        // Announce ourselves now and every 5 s: that is what keeps the AP's unicast copies coming.
-        helloTask?.cancel()
-        helloTask = Task { [weak self] in
+        // Announce ourselves now and every 5 s: that is what keeps the AP's unicast copies
+        // coming. Check the link every second.
+        tickTask?.cancel()
+        tickTask = Task { [weak self] in
+            var tick = 0
             while !Task.isCancelled {
-                self?.sendHello()
+                if tick % 5 == 0 { self?.sendHello() }
                 self?.checkLiveness()
-                try? await Task.sleep(for: .seconds(5))
+                tick += 1
+                try? await Task.sleep(for: .seconds(1))
             }
         }
     }
 
+    private func setConnection(_ c: Connection) { if connection != c { connection = c } }
+
     /// Silence is the only sign the app gets that the bloom is gone: the AP sends STATE every
     /// second and unicasts it to subscribers, so eight seconds without a line means the jelly
-    /// stopped, or the phone is no longer on its Wi-Fi. The socket says which.
+    /// stopped, restarted, or the phone is no longer on its Wi-Fi. Then a fresh socket: the
+    /// old one may be dead for good (a restarted AP answers it with "port unreachable").
     private func checkLiveness() {
-        var watching = connection == .connected
-        if case .lost = connection { watching = true }
-        guard watching else { return }
-        let silent = lastHeardAt.map { Date().timeIntervalSince($0) } ?? 0
-        if linkStatus.hasPrefix("waiting") || linkStatus.hasPrefix("failed") {
-            connection = .lost(String(localized: "Not on the jelly network"))
-        } else if silent > 8 {
-            connection = .lost(String(localized: "No answer from the bloom"))
+        guard connection != .demo, transport != nil else { return }
+        let now = Date()
+        let denied = String(localized: "JellyFloat may not use the local network. Allow it in Settings, Privacy, Local Network.")
+        let offNetwork = String(localized: "Not on the jelly network")
+        switch connection {
+        case .connecting:
+            if linkStatus == .denied { setConnection(.lost(denied)); return }
+            guard now.timeIntervalSince(connectStartedAt) > 10 else { return }
+            if resumedSilently {
+                // The phone left the jelly Wi-Fi while the app was away: join the usual way.
+                resumedSilently = false
+                stop()
+                autoJoinIfWanted()
+                return
+            }
+            setConnection(.lost(linkStatus.isBroken ? offNetwork : String(localized: "No answer from the bloom yet")))
+            reconnect(now)
+        case .connected, .lost:
+            let silent = now.timeIntervalSince(lastHeardAt ?? connectStartedAt)
+            if linkStatus == .denied { setConnection(.lost(denied)) }
+            else if linkStatus.isBroken { setConnection(.lost(offNetwork)) }
+            else if silent > 8 { setConnection(.lost(String(localized: "No answer from the bloom"))) }
+            guard case .lost = connection else { lostSince = nil; pruneRoster(now); return }
+            if lostSince == nil { lostSince = now }
+            // Lost for a while: the phone has probably left the jelly Wi-Fi (an AP election
+            // takes up to two minutes). Join again once per loss, the usual way.
+            if let since = lostSince, now.timeIntervalSince(since) > 20, !rejoinTriedForThisLoss, linkStatus != .denied,
+               settings.joinOnForeground, !settings.autoJoinPaused, !skipAutoJoinUntilBackground {
+                rejoinTriedForThisLoss = true
+                stop()
+                autoJoinIfWanted()
+                return
+            }
+            reconnect(now)
+        default:
+            break
         }
     }
 
+    private func reconnect(_ now: Date) {
+        guard now.timeIntervalSince(lastReconnectAt) >= 5, let t = transport else { return }
+        lastReconnectAt = now
+        t.connect()
+        sendHello()
+    }
+
     func stop() {
-        helloTask?.cancel(); helloTask = nil
+        tickTask?.cancel(); tickTask = nil
         transport?.disconnect(); transport = nil
-        if case .lost = connection { connection = .idle }
-        if connection.isLive || connection == .connecting { connection = .idle }
+        resumedSilently = false
+        switch connection {
+        case .connected, .demo, .connecting, .lost, .joiningWiFi: connection = .idle
+        default: break
+        }
+        lostSince = nil
+        if linkStatus != .none { linkStatus = .none }
         timeSync.reset()
-        slot = -1
-        roster = []
+        networkTempo = nil
+        lastHeardAt = nil
+        if slot != -1 { slot = -1 }
+        if !roster.isEmpty { roster = [] }
     }
 
     // MARK: commands
@@ -222,12 +365,22 @@ final class AppModel: ObservableObject {
 
     private func handle(_ raw: String, receivedAtUs: Int64) {
         lastHeardAt = Date()
-        if connection == .connecting { connection = .connected }
-        if case .lost = connection { connection = .connected }
+        switch connection {
+        case .connecting, .lost: connection = .connected; resumedSilently = false; lostSince = nil; rejoinTriedForThisLoss = false
+        default: break
+        }
         switch InboundLine.parse(raw) {
-        case .state(let s, let apTimeUs, let id, let count):
-            state = s
-            apID = id
+        case .state(var s, let apTimeUs, let id, let count, let sens):
+            if let sens { s.sensitivity = sens } else { s.sensitivity = state.sensitivity }
+            if state != s { state = s }
+            if sensitivitySupported != (sens != nil) { sensitivitySupported = sens != nil }
+            if apID != id {
+                // Another jelly runs the network now: the old AP's row would point at the new
+                // AP's address (and its update button at the wrong jelly). It comes back with
+                // its own hello if it is still around.
+                if apID != nil { roster.removeAll { $0.role == .ap && $0.id != id } }
+                apID = id
+            }
             timeSync.update(apTimeUs: apTimeUs, receivedAtUs: receivedAtUs)
             // Adopt the AP's count when it is ahead of ours, or far behind (the AP restarted).
             if let count { let ahead = count - beatCount; if ahead > 0 || ahead < -8 { beatCount = count } }
@@ -235,43 +388,58 @@ final class AppModel: ObservableObject {
         case .hello(let entry):
             touchRoster(entry)
         case .slot(let id, let n):
-            if id == settings.jellyID { slot = n }
+            if id == settings.jellyID, slot != n { slot = n }
         case .beat(let count):
-            beatCount = count ?? beatCount + 1; lastBeatAt = Date(); pendingBeat = true
+            beatCount = count ?? beatCount + 1; pendingBeat = true
         case .tempo(let periodUs, let anchorUs, let confidence):
             networkTempo = NetworkTempo(periodUs: periodUs, anchorMasterUs: anchorUs, confidence: confidence, receivedAt: Date())
         case .ident(let startUs, let id):
             // A blink for one jelly is not for the virtual jelly on this phone.
             if let id, id != settings.jellyID { break }
             identStartUs = startUs
-            Task { try? await Task.sleep(for: .seconds(2.5)); if self.identStartUs == startUs { self.identStartUs = 0 } }
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(2.5))
+                if let self, self.identStartUs == startUs { self.identStartUs = 0 }
+            }
         case .level(let a):
             audio = a
         case .mode(let m):
-            if let mode = JellyMode(rawValue: m) { state.mode = mode }
-        case .brightness(let v): state.brightness = v
-        case .hue(let v): state.hueOffset = v
-        case .cycle(let v): state.cyclePeriod = v
-        case .noodleFollow(let on): state.noodleFollow = on
-        case .sensitivity(let v): state.sensitivity = v
+            if let mode = JellyMode(rawValue: m), state.mode != mode { state.mode = mode }
+        case .brightness(let v): if state.brightness != v { state.brightness = v }
+        case .hue(let v): if state.hueOffset != v { state.hueOffset = v }
+        case .cycle(let v): if state.cyclePeriod != v { state.cyclePeriod = v }
+        case .noodleFollow(let on): if state.noodleFollow != on { state.noodleFollow = on }
+        case .sensitivity(let v): if state.sensitivity != v { state.sensitivity = v }
         case .unknown: break
         }
     }
 
     private func touchRoster(_ entry: RosterEntry) {
         // The AP replays our own HELLO back to us; that carries our slot, nothing more.
-        if entry.role == .app && entry.id == settings.jellyID { slot = entry.slot; return }
+        if entry.role == .app && entry.id == settings.jellyID { if slot != entry.slot { slot = entry.slot }; return }
         var e = entry
         if let i = roster.firstIndex(where: { $0.id == entry.id }) {
+            let old = roster[i]
             // A STATE line names the AP without version or address: keep what a HELLO told us.
-            if e.firmware == nil { e.firmware = roster[i].firmware; e.modeCount = roster[i].modeCount }
-            if e.ip.isEmpty { e.ip = roster[i].ip }
-            if e.micTrim == nil { e.micLevel = roster[i].micLevel; e.micFloor = roster[i].micFloor; e.micCeiling = roster[i].micCeiling; e.micTrim = roster[i].micTrim }
+            if e.firmware == nil { e.firmware = old.firmware; e.modeCount = old.modeCount }
+            if e.ip.isEmpty { e.ip = old.ip }
+            if e.micTrim == nil { e.micLevel = old.micLevel; e.micFloor = old.micFloor; e.micCeiling = old.micCeiling; e.micTrim = old.micTrim }
+            // The AP's STATE touches its row every second; redraw for that only now and then.
+            var same = e; same.lastSeen = old.lastSeen
+            if same == old && e.lastSeen.timeIntervalSince(old.lastSeen) < 4 { return }
             roster[i] = e
         } else {
             roster.append(e)
         }
         roster.sort { ($0.role == .ap ? -1 : $0.slot) < ($1.role == .ap ? -1 : $1.slot) }
+    }
+
+    /// The AP replays its roster to us every 5 s (our HELLO asks for it) and drops members
+    /// silent for 35 s; a row not refreshed for 45 s belongs to a jelly that is gone.
+    private func pruneRoster(_ now: Date) {
+        if roster.contains(where: { now.timeIntervalSince($0.lastSeen) > 45 }) {
+            roster.removeAll { now.timeIntervalSince($0.lastSeen) > 45 }
+        }
     }
 
     // MARK: firmware overview
@@ -322,7 +490,7 @@ final class AppModel: ObservableObject {
         // instead of the 10 Hz steps of the LEVEL stream, and in step with the bloom. After
         // the AP falls silent it fades over a few seconds (jell_config.hpp TEMPO_*).
         var a = audio
-        if let t = networkTempo {
+        if let t = networkTempo, t.periodUs > 0 {
             let age = Date().timeIntervalSince(t.receivedAt)
             let fade = age < 2 ? 1.0 : exp(-(age - 2) / 8)
             let conf = t.confidence * fade
@@ -339,7 +507,6 @@ final class AppModel: ObservableObject {
         return engine.render(input)
     }
 
-    var effectiveMode: JellyMode { JellyEngine.effectiveMode(state.mode, masterUs: masterNowUs) }
 
     func rebuildEngine() { engine = JellyEngine(layout: JellyLayout(ringLEDs: settings.virtualRingLEDs)) }
 }

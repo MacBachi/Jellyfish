@@ -41,7 +41,7 @@ private struct JoinPromptForm: View {
                 Button { model.connectWithoutJoining() } label: { Text("I'm already on it").frame(maxWidth: .infinity) }
                     .buttonStyle(.bordered).tint(Theme.cyan)
                 Button("Not now") { model.declineJoin() }.foregroundStyle(Theme.inkDim)
-                Button("No jellyfish yet? Try the demo bloom") { settings.demoMode = true; model.showJoinPrompt = false; model.startDemo() }
+                Button("No jellyfish yet? Try the demo bloom") { model.chooseDemo() }
                     .font(.footnote).foregroundStyle(Theme.inkDim)
             }
             Toggle("Ask every time", isOn: $settings.askBeforeJoining).font(.caption).foregroundStyle(Theme.inkDim)

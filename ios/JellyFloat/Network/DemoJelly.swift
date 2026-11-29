@@ -4,7 +4,7 @@ import Foundation
 /// simulator and without hardware. Speaks the same lines the firmware does.
 final class DemoJelly: JellyTransport {
     var onLine: ((String, Int64) -> Void)?
-    var onStatus: ((String) -> Void)?
+    var onStatus: ((LinkStatus) -> Void)?
 
     private var state = JellyState()
     private var timer: Timer?
@@ -18,7 +18,7 @@ final class DemoJelly: JellyTransport {
     private var trims: [String: Double] = ["0451": 1, "1b3c": 1.25, "c7d1": 0.8]
 
     func connect() {
-        onStatus?("demo")
+        onStatus?(.demo)
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in self?.step() }
         emit(apHello)

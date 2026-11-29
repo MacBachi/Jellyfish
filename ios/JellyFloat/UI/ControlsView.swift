@@ -19,11 +19,14 @@ struct ControlsView: View {
                     Slider(value: Binding(get: { model.state.hueOffset }, set: { model.setHue($0) }), in: 0...359).tint(.clear)
                 }
             }
-            // sound sensitivity, bloom-wide; per-jelly trims live in the Jellies tab
-            VStack(alignment: .leading, spacing: 6) {
-                HStack { Label("Sound sensitivity", systemImage: "waveform").font(.subheadline.weight(.medium)); Spacer(); Text(verbatim: String(format: "×%.2f", model.state.sensitivity)).monospacedDigit().foregroundStyle(Theme.inkDim) }
-                Slider(value: Binding(get: { model.state.sensitivity }, set: { model.setSensitivity($0) }), in: 0.1...3)
-                    .tint(Theme.cyan)
+            // sound sensitivity, bloom-wide; per-jelly trims live in the Jellies tab. An AP on
+            // firmware before 1.2.0 ignores SENS, so the slider would only snap back.
+            if model.sensitivitySupported {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack { Label("Sound sensitivity", systemImage: "waveform").font(.subheadline.weight(.medium)); Spacer(); Text(verbatim: String(format: "×%.2f", model.state.sensitivity)).monospacedDigit().foregroundStyle(Theme.inkDim) }
+                    Slider(value: Binding(get: { model.state.sensitivity }, set: { model.setSensitivity($0) }), in: JellyState.sensitivityRange)
+                        .tint(Theme.cyan)
+                }
             }
             // cycle
             HStack {

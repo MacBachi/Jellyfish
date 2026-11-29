@@ -158,6 +158,10 @@ struct JellyState: Equatable {
     var noodleFollow: Bool = false
     /// Bloom-wide microphone gain (SENS), 0.1...3; firmware before 1.2.0 does not send it.
     var sensitivity: Double = 1
+
+    /// jell_config.hpp SENS_MIN, SENS_MAX
+    static let sensitivityRange: ClosedRange<Double> = 0.1...3
+    static func wrapHue(_ h: Double) -> Double { let r = h.truncatingRemainder(dividingBy: 360); return r < 0 ? r + 360 : r }
 }
 
 /// The AP's tempo, from its TEMPO line: the phase runs on master time (JellyFloatOS core 1).
@@ -185,11 +189,25 @@ struct RosterEntry: Identifiable, Equatable {
     var micFloor: Double? = nil
     var micCeiling: Double? = nil
     var micTrim: Double? = nil
+
+    /// Jelly ids are four hex digits (the board's id); accept a little more, nothing odd.
+    static func isValidID(_ s: String) -> Bool {
+        !s.isEmpty && s.count <= 16 && s.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) }
+    }
+
+    /// A dotted IPv4 address and nothing else, so URLs built from it are always valid.
+    static func isValidIPv4(_ s: String) -> Bool {
+        let parts = s.split(separator: ".", omittingEmptySubsequences: false)
+        return parts.count == 4 && parts.allSatisfy { p in p.count <= 3 && p.allSatisfy(\.isASCII) && p.allSatisfy(\.isNumber) && (Int(p) ?? 256) <= 255 }
+    }
 }
 
-/// One line received from the network, already parsed.
+/// One line received from the network, already parsed. Every number is checked: only finite
+/// values within sensible bounds get through, so a garbled or hostile datagram cannot crash the
+/// app (a NaN reaching `Int(_:)` in the engine would) or push the clock arithmetic to overflow.
 enum InboundLine: Equatable {
-    case state(JellyState, apTimeUs: Int64, apID: String, beatCount: Int?)
+    /// `sensitivity` is nil from firmware before 1.2.0, which has no SENS.
+    case state(JellyState, apTimeUs: Int64, apID: String, beatCount: Int?, sensitivity: Double?)
     case hello(RosterEntry)
     case slot(id: String, slot: Int)
     /// A beat; numbered with the AP's running count since 1.2.0, bare before.
@@ -206,54 +224,79 @@ enum InboundLine: Equatable {
     case sensitivity(Double)
     case unknown(String)
 
+    /// Master time stays far below this (31 years in µs); larger values are garbage.
+    static let maxTimeUs: Int64 = 1_000_000_000_000_000
+    /// Beat counts and slots: far more than a bloom will ever reach.
+    static let maxCount = 1 << 40
+
     static func parse(_ raw: String, at date: Date = Date()) -> InboundLine {
         let parts = raw.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: " ").map(String.init)
         guard let verb = parts.first?.uppercased() else { return .unknown(raw) }
         let args = Array(parts.dropFirst())
-        func d(_ i: Int) -> Double? { i < args.count ? Double(args[i]) : nil }
-        func n(_ i: Int) -> Int? { i < args.count ? Int(args[i]) : nil }
+        func d(_ i: Int) -> Double? {
+            guard i < args.count, let v = Double(args[i]), v.isFinite else { return nil }
+            return v
+        }
+        func d(_ i: Int, _ range: ClosedRange<Double>) -> Double? { d(i).map { min(max($0, range.lowerBound), range.upperBound) } }
+        func n(_ i: Int) -> Int? {
+            guard i < args.count, let v = Int(args[i]), v > -maxCount, v < maxCount else { return nil }
+            return v
+        }
+        func count(_ i: Int) -> Int? { n(i).flatMap { $0 >= 0 ? $0 : nil } }
+        func time(_ i: Int) -> Int64? {
+            guard i < args.count, let v = Int64(args[i]), v >= 0, v < maxTimeUs else { return nil }
+            return v
+        }
+        func id(_ i: Int) -> String? {
+            guard i < args.count, RosterEntry.isValidID(args[i]) else { return nil }
+            return args[i]
+        }
         switch verb {
         case "STATE":
-            guard let m = n(0), let b = d(1), let h = d(2), let c = d(3), let t = args.count > 4 ? Int64(args[4]) : nil, args.count > 5 else { return .unknown(raw) }
+            guard let m = n(0), let b = d(1, 0...1), let h = d(2), let c = d(3, 1...3600), let t = time(4), let ap = id(5) else { return .unknown(raw) }
             let mode = JellyMode(rawValue: m) ?? .micField
-            let follow = args.count > 6 ? args[6] != "0" : true
+            // Firmware before the filament switch has no field 6; its filaments ignored brightness.
+            let follow = args.count > 6 ? args[6] != "0" : false
             // 1.2.0 appends the AP's beat count and the bloom's sensitivity.
-            return .state(JellyState(mode: mode, brightness: b, hueOffset: h, cyclePeriod: c, noodleFollow: follow,
-                                     sensitivity: d(8) ?? 1),
-                          apTimeUs: t, apID: args[5], beatCount: n(7))
+            let sens = d(8, JellyState.sensitivityRange)
+            return .state(JellyState(mode: mode, brightness: b, hueOffset: JellyState.wrapHue(h), cyclePeriod: c, noodleFollow: follow,
+                                     sensitivity: sens ?? 1),
+                          apTimeUs: t, apID: ap, beatCount: count(7), sensitivity: sens)
         case "HELLO":
             // HELLO <id> <role> <slot> [<ip> [<version> <modes>]]; "?" and 0 stand for "not known".
-            guard args.count >= 3, let role = RosterEntry.Role(rawValue: args[1].uppercased()), let s = n(2) else { return .unknown(raw) }
-            let ip = args.count > 3 && args[3] != "?" ? args[3] : ""
-            let firmware = args.count > 4 && args[4] != "?" ? args[4] : nil
-            let modes = n(5).flatMap { $0 > 0 ? $0 : nil }
-            // 1.2.0 jellies append their microphone calibration: level floor ceiling trim.
+            guard args.count >= 3, let who = id(0), let role = RosterEntry.Role(rawValue: args[1].uppercased()), let s = n(2) else { return .unknown(raw) }
+            let ip = args.count > 3 && RosterEntry.isValidIPv4(args[3]) ? args[3] : ""
+            let firmware = args.count > 4 && args[4] != "?" && args[4].count <= 16 ? args[4] : nil
+            let modes = n(5).flatMap { $0 > 0 && $0 < 1000 ? $0 : nil }
+            // 1.2.0 jellies append their microphone calibration: level floor ceil trim.
+            let trim = d(9, 0.25...4)
             let hasMic = role != .app && args.count > 9 && (d(9) ?? 0) > 0
-            return .hello(RosterEntry(id: args[0], role: role, slot: s, ip: ip, lastSeen: date, firmware: firmware, modeCount: modes,
-                                      micLevel: hasMic ? d(6) : nil, micFloor: hasMic ? d(7) : nil,
-                                      micCeiling: hasMic ? d(8) : nil, micTrim: hasMic ? d(9) : nil))
+            return .hello(RosterEntry(id: who, role: role, slot: min(max(s, -1), 255), ip: ip, lastSeen: date, firmware: firmware, modeCount: modes,
+                                      micLevel: hasMic ? d(6, 0...1) : nil, micFloor: hasMic ? d(7, 0...1e9) : nil,
+                                      micCeiling: hasMic ? d(8, 0...1e9) : nil, micTrim: hasMic ? trim : nil))
         case "SLOT":
-            guard args.count >= 2, let s = n(1) else { return .unknown(raw) }
-            return .slot(id: args[0], slot: s)
-        case "BEAT": return .beat(count: n(0))
+            guard args.count >= 2, let who = id(0), let s = n(1) else { return .unknown(raw) }
+            return .slot(id: who, slot: min(max(s, -1), 255))
+        case "BEAT": return .beat(count: count(0))
         case "TEMPO":
-            guard let p = args.count > 0 ? Int64(args[0]) : nil, let a = args.count > 1 ? Int64(args[1]) : nil, let c = d(2), p > 0 else { return .unknown(raw) }
-            return .tempo(periodUs: p, anchorUs: a, confidence: min(max(c, 0), 1))
+            // 100 ms to 5 s per beat: 12 to 600 BPM.
+            guard let p = time(0), p >= 100_000, p <= 5_000_000, let a = time(1), let c = d(2, 0...1) else { return .unknown(raw) }
+            return .tempo(periodUs: p, anchorUs: a, confidence: c)
         case "IDENT":
-            guard let t = args.first.flatMap({ Int64($0) }) else { return .unknown(raw) }
-            return .ident(startUs: t, id: args.count > 1 ? args[1] : nil)
+            guard let t = time(0) else { return .unknown(raw) }
+            return .ident(startUs: t, id: id(1))
         case "LEVEL":
-            guard let l = d(0) else { return .unknown(raw) }
+            guard let l = d(0, 0...1) else { return .unknown(raw) }
             // Firmware before the filter bank sends the level alone.
-            return .level(AudioLevels(level: l, bass: d(1) ?? l, mid: d(2) ?? l, melody: d(3) ?? l,
-                                      treble: d(4) ?? l, rise: d(5) ?? 0, quiet: d(6) ?? 0,
-                                      tempoPhase: d(7) ?? 0, tempoConfidence: d(8) ?? 0))
+            return .level(AudioLevels(level: l, bass: d(1, 0...1) ?? l, mid: d(2, 0...1) ?? l, melody: d(3, 0...1) ?? l,
+                                      treble: d(4, 0...1) ?? l, rise: d(5, 0...1) ?? 0, quiet: d(6, 0...1) ?? 0,
+                                      tempoPhase: d(7, 0...1) ?? 0, tempoConfidence: d(8, 0...1) ?? 0))
         case "MODE": return n(0).map { .mode($0) } ?? .unknown(raw)
-        case "BRIGHT": return d(0).map { .brightness($0) } ?? .unknown(raw)
-        case "HUE": return d(0).map { .hue($0) } ?? .unknown(raw)
-        case "CYCLE": return d(0).map { .cycle($0) } ?? .unknown(raw)
+        case "BRIGHT": return d(0, 0...1).map { .brightness($0) } ?? .unknown(raw)
+        case "HUE": return d(0).map { .hue(JellyState.wrapHue($0)) } ?? .unknown(raw)
+        case "CYCLE": return d(0, 1...3600).map { .cycle($0) } ?? .unknown(raw)
         case "NOODLE": return n(0).map { .noodleFollow($0 != 0) } ?? .unknown(raw)
-        case "SENS": return d(0).map { .sensitivity($0) } ?? .unknown(raw)
+        case "SENS": return d(0, JellyState.sensitivityRange).map { .sensitivity($0) } ?? .unknown(raw)
         default: return .unknown(raw)
         }
     }

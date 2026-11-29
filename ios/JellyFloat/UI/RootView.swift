@@ -10,7 +10,7 @@ struct RootView: View {
             SettingsView().tabItem { Label("Settings", systemImage: "gearshape") }
         }
         .tint(Theme.cyan)
-        .sheet(isPresented: $model.showJoinPrompt) {
+        .sheet(isPresented: $model.showJoinPrompt, onDismiss: { model.joinPromptDismissed() }) {
             JoinPromptView().presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
         }
         .confirmationDialog("Join the jelly network automatically?", isPresented: $model.showJoinDeclined, titleVisibility: .visible) {

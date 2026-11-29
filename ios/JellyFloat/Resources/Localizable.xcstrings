@@ -181,6 +181,16 @@
         }
       }
     },
+    "Another jelly answers at this address now. Tap roll call and try again.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unter dieser Adresse antwortet jetzt eine andere Qualle. Tippe auf Anwesenheit und versuch es noch einmal."
+          }
+        }
+      }
+    },
     "App and firmware share one version number. The Jellies tab shows what each jelly in the bloom runs.": {
       "localizations": {
         "de": {
@@ -781,6 +791,16 @@
         }
       }
     },
+    "JellyFloat may not use the local network. Allow it in Settings, Privacy, Local Network.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "JellyFloat darf das lokale Netzwerk nicht nutzen. Erlaube es unter Einstellungen, Datenschutz, Lokales Netzwerk."
+          }
+        }
+      }
+    },
     "JellyFloatOS on GitHub": {
       "localizations": {
         "de": {
@@ -1037,6 +1057,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Keine Antwort vom Schwarm"
+          }
+        }
+      }
+    },
+    "No answer from the bloom yet": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Noch keine Antwort vom Schwarm"
           }
         }
       }
@@ -1391,6 +1421,16 @@
         }
       }
     },
+    "Sent. The jelly has not reported back yet; its version shows here once it is back.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gesendet. Die Qualle hat sich noch nicht zurückgemeldet; ihre Version erscheint hier, sobald sie wieder da ist."
+          }
+        }
+      }
+    },
     "Settings": {
       "localizations": {
         "de": {
@@ -1457,6 +1497,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Im Hintergrund im Quallen-Netz bleiben"
+          }
+        }
+      }
+    },
+    "Stopped. Try again; it resumes.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abgebrochen. Versuch es noch einmal; es geht dort weiter, wo es aufgehört hat."
           }
         }
       }
@@ -1531,6 +1581,36 @@
         }
       }
     },
+    "The jelly did not confirm the update. Try again; it resumes.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Qualle hat das Update nicht bestätigt. Versuch es noch einmal; es geht dort weiter, wo es aufgehört hat."
+          }
+        }
+      }
+    },
+    "The jelly dropped the update. Try again.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Qualle hat das Update verworfen. Versuch es noch einmal."
+          }
+        }
+      }
+    },
+    "The jelly refused the image.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Qualle hat das Image abgelehnt."
+          }
+        }
+      }
+    },
     "The jelly refused the update.": {
       "localizations": {
         "de": {
@@ -1551,12 +1631,42 @@
         }
       }
     },
+    "The jelly restarted during the transfer. Try again.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Qualle ist während der Übertragung neu gestartet. Versuch es noch einmal."
+          }
+        }
+      }
+    },
     "The jelly runs %@, the same as this app.": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
             "value": "Die Qualle läuft mit %@, genau wie diese App."
+          }
+        }
+      }
+    },
+    "The jelly stopped the update.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Qualle hat das Update abgebrochen."
+          }
+        }
+      }
+    },
+    "The jelly's address is unknown. Tap roll call and try again.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Adresse der Qualle ist unbekannt. Tippe auf Anwesenheit und versuch es noch einmal."
           }
         }
       }
@@ -1577,6 +1687,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Der Name bleibt auf diesem Telefon; das Passwort nur, wenn du es willst, im Schlüsselbund."
+          }
+        }
+      }
+    },
+    "The new firmware did not start; the jelly went back to its old one.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die neue Firmware ist nicht angelaufen; die Qualle ist zur alten zurückgekehrt."
           }
         }
       }

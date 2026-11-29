@@ -37,7 +37,7 @@ struct SwarmView: View {
         .background(Theme.background)
         .task(id: model.jellies.map { "\($0.id)@\($0.ip)" }.joined(separator: ",")) {
             updates.reload()
-            for j in model.jellies { await updates.check(j) }
+            await updates.checkAll(model.jellies)
         }
     }
 
@@ -95,7 +95,8 @@ struct SwarmView: View {
     // MARK: rows
 
     private func rosterRow(_ e: RosterEntry, isSelf: Bool = false) -> some View {
-        let stale = !isSelf && Date().timeIntervalSince(e.lastSeen) > 35 // the AP's own roster timeout
+        // The AP replays its roster every 5 s; a row older than that has missed a few.
+        let stale = !isSelf && Date().timeIntervalSince(e.lastSeen) > 15
         return HStack(spacing: 14) {
             Circle()
                 .fill(e.slot >= 0 ? Theme.color(hue: JellyPalette.hue(forSlot: e.slot), saturation: 0.85, value: 0.95) : Color.white.opacity(0.15))
@@ -142,7 +143,11 @@ struct SwarmView: View {
     /// Over-the-air update for one jelly: the button, its progress, or why it cannot.
     @ViewBuilder
     private func updateLine(_ e: RosterEntry) -> some View {
-        if let p = updates.progress[e.id], p.phase != .done {
+        if updates.progress[e.id]?.phase == .unconfirmed {
+            Text("Sent. The jelly has not reported back yet; its version shows here once it is back.")
+                .font(.caption).foregroundStyle(Theme.inkDim).fixedSize(horizontal: false, vertical: true)
+        }
+        if let p = updates.progress[e.id], p.phase != .done, p.phase != .unconfirmed {
             switch p.phase {
             case .checking:
                 Text("Asking the jelly…").font(.caption).foregroundStyle(Theme.inkDim)
@@ -158,16 +163,16 @@ struct SwarmView: View {
             case .failed(let message):
                 VStack(alignment: .leading, spacing: 4) {
                     Text(message).font(.caption).foregroundStyle(Theme.amber).fixedSize(horizontal: false, vertical: true)
-                    Button("Try again") { Task { await updates.check(e) ; if let info = updates.jellyInfo[e.id], let img = updates.image(for: info.variant) { await updates.update(e, with: img) } } }
+                    Button("Try again") { Task { await updates.check(e); if let info = updates.jellyInfo[e.id], let img = updates.image(for: info.variant) { await startUpdate(e, img) } } }
                         .font(.caption).buttonStyle(.bordered).tint(Theme.amber).controlSize(.small)
                 }
-            case .done:
+            case .done, .unconfirmed:
                 EmptyView()
             }
         } else if updates.notCapable.contains(e.id) {
             Text("Needs one update over USB before it can update over the air.").font(.caption2).foregroundStyle(Theme.inkDim)
         } else if let info = updates.jellyInfo[e.id], let img = updates.image(for: info.variant) {
-            Button { Task { await updates.update(e, with: img) } } label: {
+            Button { Task { await startUpdate(e, img) } } label: {
                 if img.version > FirmwareVersion(info.version) {
                     Label("Update to \(img.version.text)", systemImage: "arrow.up.circle")
                 } else {
@@ -176,6 +181,12 @@ struct SwarmView: View {
             }
             .font(.caption).buttonStyle(.bordered).tint(Theme.cyan).controlSize(.small)
         }
+    }
+
+    /// Updates look the jelly up in the roster as they go: it may come back at another address.
+    private func startUpdate(_ e: RosterEntry, _ img: FirmwareImage) async {
+        let id = e.id
+        await updates.update(e, with: img) { [weak model] in model?.roster.first { $0.id == id }?.ip }
     }
 
     @ViewBuilder

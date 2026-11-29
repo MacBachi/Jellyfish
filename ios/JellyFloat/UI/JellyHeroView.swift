@@ -46,17 +46,20 @@ struct JellyHeroView: View {
             let px = cx + cos(angle) * bellW * 0.22, py = bellTop + bellH * 0.45 + sin(angle) * bellH * 0.18
             var loop = Path()
             loop.addArc(center: CGPoint(x: px, y: py), radius: bellW * 0.07, startAngle: .degrees(200), endAngle: .degrees(340), clockwise: false)
-            var g = ctx; g.addFilter(.blur(radius: 6))
-            g.stroke(loop, with: .color(Theme.magenta.opacity(0.9 * level)), lineWidth: 5)
+            // the glow: wide, faint strokes instead of a blur filter per loop
+            ctx.stroke(loop, with: .color(Theme.magenta.opacity(0.18 * level)), lineWidth: 12)
+            ctx.stroke(loop, with: .color(Theme.magenta.opacity(0.45 * level)), lineWidth: 6)
             ctx.stroke(loop, with: .color(Color(hue: 0.9, saturation: 0.5, brightness: 0.4 + 0.6 * level)), lineWidth: 2)
         }
 
-        // ring of LEDs, an ellipse seen from slightly above
+        // ring of LEDs, an ellipse seen from slightly above; glows add up like light does
+        var light = ctx
+        light.blendMode = .plusLighter
         let n = f.ring.count
         for (i, c) in f.ring.enumerated() {
             let a = 2 * Double.pi * Double(i) / Double(n) + .pi / 2
             let p = CGPoint(x: cx + cos(a) * ringRx, y: ringY + sin(a) * ringRy)
-            drawLED(ctx, at: p, c, size: 3.2, glow: 9)
+            drawLED(ctx, light, at: p, c, size: 3.2, glow: 9)
         }
 
         // tentacles hanging from four points, with a gentle sway; LED dots along them
@@ -76,18 +79,22 @@ struct JellyHeroView: View {
             for (j, c) in leds.enumerated() {
                 let u = (Double(j) + 0.6) / Double(m)
                 let p = bezier(CGPoint(x: ax, y: ay), c1, c2, end, CGFloat(u))
-                drawLED(ctx, at: p, c, size: 2.6, glow: 7)
+                drawLED(ctx, light, at: p, c, size: 2.6, glow: 7)
             }
         }
     }
 
-    private func drawLED(_ ctx: GraphicsContext, at p: CGPoint, _ c: HSV, size: CGFloat, glow: CGFloat) {
+    /// One LED: a soft halo (a radial gradient, far cheaper than a blur filter per LED, which
+    /// at about 95 LEDs and 30 frames a second kept the GPU busy and the phone warm) and the dot.
+    private func drawLED(_ ctx: GraphicsContext, _ light: GraphicsContext, at p: CGPoint, _ c: HSV, size: CGFloat, glow: CGFloat) {
         guard c.v > 0.004 else {
             ctx.fill(Path(ellipseIn: CGRect(x: p.x - 1, y: p.y - 1, width: 2, height: 2)), with: .color(.white.opacity(0.08)))
             return
         }
-        var g = ctx; g.addFilter(.blur(radius: glow * CGFloat(0.4 + c.v)))
-        g.fill(Path(ellipseIn: CGRect(x: p.x - glow, y: p.y - glow, width: glow * 2, height: glow * 2)), with: .color(color(c, alpha: 0.55 * c.v)))
+        let r = glow * CGFloat(1.2 + c.v)
+        light.fill(Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2)),
+                   with: .radialGradient(Gradient(colors: [color(c, alpha: 0.5 * c.v), color(c, alpha: 0.18 * c.v), color(c, alpha: 0)]),
+                                         center: p, startRadius: 0, endRadius: r))
         ctx.fill(Path(ellipseIn: CGRect(x: p.x - size, y: p.y - size, width: size * 2, height: size * 2)), with: .color(color(HSV(h: c.h, s: c.s * 0.8, v: 0.3 + 0.7 * c.v))))
     }
 

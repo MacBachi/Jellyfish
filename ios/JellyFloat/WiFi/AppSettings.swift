@@ -52,6 +52,13 @@ final class AppSettings: ObservableObject {
     /// This phone's four-hex-digit jelly id, created once.
     let jellyID: String
 
+    /// Read the remembered password again if the first read failed: iOS may launch the app
+    /// ahead of time ("prewarming"), before the first unlock, when the Keychain is still locked.
+    func reloadPasswordIfNeeded() {
+        guard rememberPassword, customPassword.isEmpty, let stored = Keychain.get(account: "customPassword"), !stored.isEmpty else { return }
+        customPassword = stored
+    }
+
     var ssid: String { useCustomNetwork ? customSSID : AppSettings.defaultSSID }
     var password: String { useCustomNetwork ? customPassword : AppSettings.defaultPassword }
 

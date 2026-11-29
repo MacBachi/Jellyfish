@@ -52,7 +52,7 @@ private struct SettingsForm: View {
                     Button("Disconnect", role: .destructive) { model.stop() }
                     if let error = model.joinError { Text(error).font(.caption).foregroundStyle(.red) }
                 } header: { Text("Connection · \(model.connection.label)") } footer: {
-                    if !model.linkStatus.isEmpty { Text("Link: \(model.linkStatus)") }
+                    if !model.linkStatus.text.isEmpty { Text("Link: \(model.linkStatus.text)") }
                 }
 
                 Section {
