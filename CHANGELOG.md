@@ -3,7 +3,7 @@
 All notable changes to JellyFloatOS. The project continues the Sheffield-by-the-Sea Jellyfish firmware;
 entries start where the fork diverged.
 
-## Unreleased
+## 1.2.0 - 2026-11-29
 
 ### Added
 - A current limit of 1.5 A for the whole jelly (`JELL_CURRENT_LIMIT_MA`, 0 turns it off). The
