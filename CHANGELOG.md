@@ -6,6 +6,13 @@ entries start where the fork diverged.
 ## Unreleased
 
 ### Added
+- A current limit of 1.5 A for the whole jelly (`JELL_CURRENT_LIMIT_MA`, 0 turns it off). The
+  bright modes at full brightness drew 2 to 4 A through the micro-USB socket and its single
+  0.4 mm trace, enough to brown the jelly out (Identify at full brightness did). Every frame
+  the firmware estimates the current from the colours it sends, with cautious LED figures and
+  every configured LED counted, and scales the frame down evenly when it would be over. An
+  estimate, not a measurement: the board has no current sensor. `power_sim` shows the factor
+  per mode.
 - Updates over the air, from the app. One last USB update per jelly installs two program
   partitions (`tools/ota/ota_prepare.sh`); after that the app downloads signed firmware from the
   newest release and sends it to each jelly, which writes it into its spare partition, checks the

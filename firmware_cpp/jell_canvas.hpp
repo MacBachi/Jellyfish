@@ -82,7 +82,16 @@ public:
         void all_noodles_level(
             float level);
 
+        // The current estimate of the last frame before limiting (mA), and the factor the
+        // limit scaled it by (1 = untouched). Written by core 1, read for the status page.
+        float estimate_ma() const { return estimate_ma_; }
+        float current_factor() const { return current_factor_; }
+
     private:
+        void limit_current();
+        volatile float estimate_ma_ = 0.0f;
+        volatile float current_factor_ = 1.0f;
+
         LedString& ring;
         LedString* spokes;
         PwmLight* noodles;

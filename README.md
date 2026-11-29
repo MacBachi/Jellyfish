@@ -93,6 +93,16 @@ into 5 V LEDs, which usually works but dislikes long wires) save a lot of debugg
 unless the page's switch says otherwise (`DEFAULT_NOODLE_FOLLOW`, `NOODLE 0|1`), so the glow stays put
 while the strips go down.
 
+Since 1.2.0 the firmware also limits the current to 1.5 A (`JELL_CURRENT_LIMIT_MA`). It cannot measure
+it, the board has no sensor: every frame it estimates the current from the colours it is about to send,
+with the cautious figures (60 mA LEDs in the ring, 48 mA in the tentacles, all seven tentacles of
+sixteen counted whether fitted or not), and above the limit scales the whole frame down evenly. The
+dim modes are never touched; the bright ones at full brightness end up at roughly a third to two
+thirds of the slider, the brightest moments of a mode most. At half brightness only the ambient
+modes, SOS, the channel test and the loud sound modes are dimmed, and at the default 20 % nothing.
+`power_sim` shows the factor per mode in its last column. A jelly whose LEDs are fed straight from
+the supply can turn the limit off with `-DJELL_CURRENT_LIMIT_MA=0`.
+
 ## Getting started
 
 ### Quick start: the current firmware onto a jelly

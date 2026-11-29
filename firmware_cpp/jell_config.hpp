@@ -106,6 +106,26 @@ public:
 
     // Compile-time cap on the overall brightness, multiplied into every pixel and noodle.
     static constexpr float BRIGHTNESS_MODIFIER = 1.0f;
+
+    // Current limit for the whole jelly, in mA. All the LED current goes through the
+    // micro-USB socket and one 0.4 mm trace (README "Power"), and the bright modes at full
+    // brightness draw 2 to 4 A, enough to drop the rail and reset the jelly. Every frame the
+    // firmware estimates its current from the colours it is about to send and, above the
+    // limit, scales the whole frame down evenly. It is an estimate, not a measurement: the
+    // board has no current sensor. The figures below are the cautious ones (WS2812B at
+    // 60 mA full white, the tentacles' WS2812B-4040 at 48 mA), and every configured LED
+    // counts, whether a strip is fitted or not, so a real jelly stays below the limit.
+    // 0 turns the limit off, for jellies whose LEDs are fed straight from the supply:
+    //   cmake ... -DJELL_CURRENT_LIMIT_MA=0
+#ifndef JELL_CURRENT_LIMIT_MA
+#define JELL_CURRENT_LIMIT_MA 1500
+#endif
+    static constexpr float CURRENT_LIMIT_MA = JELL_CURRENT_LIMIT_MA;
+    static constexpr float RING_CHANNEL_MA = 19.7f;     // one colour channel of a ring LED at full
+    static constexpr float TENTACLE_CHANNEL_MA = 15.7f; // one colour channel of a tentacle LED at full
+    static constexpr float LED_DARK_MA = 1.0f;          // every LED, even when dark
+    static constexpr float BOARD_MA = 80.0f;            // the Pico 2 W with WLAN up
+    static constexpr float NOODLE_MA = 10.0f;           // one noodle at full level
     static constexpr auto DEFAULT_DISPLAY_MODE = DisplayMode::Mic_NField;
 
     // Runtime defaults for the values that can later be changed over the network.

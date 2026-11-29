@@ -56,6 +56,42 @@ Point3 Canvas::spoke_position(int spoke, int pixel) const
     };
 }
 
+// Estimate the jelly's supply current from the frame about to go out and, above
+// JellConfig::CURRENT_LIMIT_MA, scale every LED down by the same factor. See jell_config.hpp.
+void Canvas::limit_current()
+{
+    if (JellConfig::CURRENT_LIMIT_MA <= 0.0f)
+    {
+        current_factor_ = 1.0f;
+        return;
+    }
+    uint32_t tentacle_sum = 0;
+    int leds = ring.count();
+    for (int i = 0; i < JellConfig::NUMBER_OF_TENTACLES; i++)
+    {
+        tentacle_sum += spokes[i].colour_sum();
+        leds += spokes[i].count();
+    }
+    // Board, dark LEDs and the noodles at full: what scaling the LEDs cannot take away.
+    const float fixed_ma = JellConfig::BOARD_MA + JellConfig::LED_DARK_MA * (float)leds
+                         + JellConfig::NOODLE_MA * (float)JellConfig::NUMBER_OF_NOODLES;
+    const float colour_ma = ((float)ring.colour_sum() * JellConfig::RING_CHANNEL_MA
+                           + (float)tentacle_sum * JellConfig::TENTACLE_CHANNEL_MA) * (1.0f / 255.0f);
+    estimate_ma_ = fixed_ma + colour_ma;
+    const float room_ma = JellConfig::CURRENT_LIMIT_MA - fixed_ma;
+    if (colour_ma <= room_ma || colour_ma <= 0.0f)
+    {
+        current_factor_ = 1.0f;
+        return;
+    }
+    const float f = room_ma > 0.0f ? room_ma / colour_ma : 0.0f;
+    current_factor_ = f;
+    const uint32_t factor = (uint32_t)(f * 256.0f); // rounds down: stays under the limit
+    ring.scale_frame(factor);
+    for (int i = 0; i < JellConfig::NUMBER_OF_TENTACLES; i++)
+        spokes[i].scale_frame(factor);
+}
+
 void Canvas::show(float mix)
 {
     mix = std::clamp(mix, 0.0f, 1.0f);
@@ -67,6 +103,8 @@ void Canvas::show(float mix)
         spokes[i].prepare_frame(brightness_, hue_offset_, mix);
         longest = std::max(longest, spokes[i].count());
     }
+
+    limit_current();
 
     // Feed every string one LED per round. Each state machine sends at the same rate, so
     // all FIFOs stay full and no string sees a gap; pushing the strings one after another

@@ -1,3 +1,4 @@
+#include <algorithm>
 // power_sim: how much current every display mode draws.
 //
 // Builds the real effect code (jell_effects.cpp, jell_field.cpp, jell_canvas.cpp) for the
@@ -133,7 +134,7 @@ int main(int argc, char** argv)
            RING, tent_count, tent_len, level, brightness, PICO_mA);
     printf("Peak and mean supply current per mode (mA):\n\n%-18s", "mode");
     for (int k = 0; k < NMODELS; k++) printf(" | %-11s peak  mean", MODELS[k].name);
-    printf("\n");
+    printf(" | limit: lowest, mean\n");
 
     static uint8_t frame[Canvas::FRAME_BYTES];
     const double duration_s = 240.0, fps = 60.0;
@@ -145,6 +146,7 @@ int main(int argc, char** argv)
         canvas.begin_crossfade(1.0f);
         canvas.set_global(brightness, 0.0f);
         double peak[NMODELS] = {}, sum[NMODELS] = {};
+        double min_factor = 1.0, sum_factor = 0.0;
         int frames = 0;
         g_now_us = 1000000;
         for (int f = 0; f < (int)(duration_s * fps); f++)
@@ -158,6 +160,8 @@ int main(int argc, char** argv)
             render((DM)m, t, a, beat, 0);
             canvas.show(1.0f);
             canvas.copy_frame(frame);
+            min_factor = std::min(min_factor, (double)canvas.current_factor());
+            sum_factor += canvas.current_factor();
             frames++;
             for (int k = 0; k < NMODELS; k++)
             {
@@ -179,7 +183,7 @@ int main(int argc, char** argv)
         }
         printf("%-18s", NAMES[m]);
         for (int k = 0; k < NMODELS; k++) printf(" | %5.0f %5.0f            ", peak[k], sum[k] / frames);
-        printf("\n");
+        printf(" | %3.0f %% %3.0f %%\n", min_factor * 100.0, sum_factor / frames * 100.0);
     }
     return 0;
 }

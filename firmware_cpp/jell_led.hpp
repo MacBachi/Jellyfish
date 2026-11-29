@@ -164,6 +164,7 @@ public:
     // the old one).
     void prepare_frame(float brightness = 1.0f, float hue_offset = 0.0f, float mix = 1.0f)
     {
+        channel_sum = 0;
         for (int i = 0; i < numLEDs; i++)
         {
             uint8_t r_out, g_out, b_out;
@@ -175,6 +176,7 @@ public:
 
             // Keep a copy of what went out, in RGB regardless of the strip's wire order,
             // for the web page's picture of the jelly.
+            channel_sum += (uint32_t)r_out + g_out + b_out;
             rgb_out[i * 3] = r_out;
             rgb_out[i * 3 + 1] = g_out;
             rgb_out[i * 3 + 2] = b_out;
@@ -224,6 +226,25 @@ public:
             words[i] = pixel << 8u;
         }
 
+    }
+
+    // Sum of all colour bytes of the prepared frame, for the current estimate.
+    uint32_t colour_sum() const { return channel_sum; }
+
+    // Scale the prepared frame by factor/256 (0..256), every colour byte alike. Rounds down,
+    // so the result never exceeds what was asked for.
+    void scale_frame(uint32_t factor)
+    {
+        for (int i = 0; i < numLEDs; i++)
+        {
+            const uint32_t w = words[i];
+            words[i] = ((((w >> 24) & 0xffu) * factor >> 8) << 24)
+                     | ((((w >> 16) & 0xffu) * factor >> 8) << 16)
+                     | ((((w >> 8) & 0xffu) * factor >> 8) << 8);
+        }
+        for (int i = 0; i < numLEDs * 3; i++)
+            rgb_out[i] = (uint8_t)((rgb_out[i] * factor) >> 8);
+        channel_sum = (uint32_t)(((uint64_t)channel_sum * factor) >> 8);
     }
 
     // Send LED i of the prepared frame; waits while the state machine's FIFO is full.
@@ -336,6 +357,7 @@ private:
     float *snap_h, *snap_s, *snap_v; // frozen picture for crossfades
     uint8_t* rgb_out;                // what the last prepare_frame() made, as RGB
     uint32_t* words;                 // the frame as PIO words, pushed in one go
+    uint32_t channel_sum = 0;        // sum of the colour bytes in words[]
 
     // Coordinate buffers
     float* posX;
