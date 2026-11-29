@@ -113,8 +113,9 @@ public:
     // firmware estimates its current from the colours it is about to send and, above the
     // limit, scales the whole frame down evenly. It is an estimate, not a measurement: the
     // board has no current sensor. The figures below are the cautious ones (WS2812B at
-    // 60 mA full white, the tentacles' WS2812B-4040 at 48 mA), and every configured LED
-    // counts, whether a strip is fitted or not, so a real jelly stays below the limit.
+    // 60 mA full white, the tentacles' WS2812B-4040 at 48 mA). The ring counts whole; of the
+    // tentacles only the fitted ones count (DEFAULT_TENTACLES below, set per jelly with
+    // TENTACLES), so a jelly with more strips than it was told about can exceed the limit.
     // 0 turns the limit off, for jellies whose LEDs are fed straight from the supply:
     //   cmake ... -DJELL_CURRENT_LIMIT_MA=0
 #ifndef JELL_CURRENT_LIMIT_MA
@@ -126,6 +127,12 @@ public:
     static constexpr float LED_DARK_MA = 1.0f;          // every LED, even when dark
     static constexpr float BOARD_MA = 80.0f;            // the Pico 2 W with WLAN up
     static constexpr float NOODLE_MA = 10.0f;           // one noodle at full level
+
+    // The tentacles a jelly has, for the current estimate, until it is told otherwise with
+    // "TENTACLES <id> <count> <leds>" (web page, kept in its flash like the trim). The
+    // original build hangs four tentacles of twelve LEDs.
+    static constexpr int DEFAULT_TENTACLES = 4;
+    static constexpr int DEFAULT_TENTACLE_LEDS = 12;
     static constexpr auto DEFAULT_DISPLAY_MODE = DisplayMode::Mic_NField;
 
     // Runtime defaults for the values that can later be changed over the network.

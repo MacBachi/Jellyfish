@@ -90,6 +90,8 @@ extern volatile bool g_core1_parked;
 
 // This jelly's own microphone trim (TRIM), restored from flash; multiplies the level.
 extern volatile float g_trim;
+extern volatile int g_tentacles;              // tentacles fitted and their LEDs, for the current estimate
+extern volatile int g_tentacle_leds;
 
 // Core 1 -> core 0: the current smoothed microphone level (0..1), for the LEVEL stream.
 extern volatile float g_local_level;

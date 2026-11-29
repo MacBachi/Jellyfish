@@ -31,6 +31,8 @@ volatile uint32_t g_core1_frames = 0;
 volatile bool g_core1_park = false;
 volatile bool g_core1_parked = false;
 volatile float g_trim = JellConfig::DEFAULT_TRIM;
+volatile int g_tentacles = JellConfig::DEFAULT_TENTACLES;        // fitted, for the current estimate
+volatile int g_tentacle_leds = JellConfig::DEFAULT_TENTACLE_LEDS;
 volatile float g_local_level = 0.0f;
 // The filter bank, for the apps' virtual jellies: they render the same sound-reactive modes.
 volatile float g_local_bass = 0.0f;
@@ -252,6 +254,7 @@ void render_mode(JellConfig::DisplayMode mode, const JellState& s, const AudioFr
         }
 
         const JellState s = g_state.read();
+        canvas.set_fitted(g_tentacles, g_tentacle_leds);
 
         // Every mode captures audio: it keeps the adaptive range calibrated and paces the
         // loop at the microphone's buffer rate. The DMA fills while we render.

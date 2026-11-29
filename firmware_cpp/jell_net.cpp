@@ -143,6 +143,8 @@ namespace
         float floor;
         float ceil;
         float trim;
+        int tentacles;     // tentacles fitted and their LEDs as announced in HELLO (1.2.0+), -1 when unknown
+        int tentacle_leds;
     };
     Member roster[JellConfig::NET_MAX_JELLIES];
     int roster_count = 0;
@@ -328,15 +330,19 @@ namespace
 
     // HELLO <id> <role> <slot> <ip> <version> <modes>. Older firmware sends only the first
     // four fields and ignores the rest when it receives them.
-    // HELLO <id> <role> <slot> <ip> <version> <modes> [<level> <floor> <ceil> <trim>]: the
-    // last four, since 1.2.0, are the microphone's calibration so the roster can show
-    // whether the jellies hear alike.
+    // HELLO <id> <role> <slot> <ip> <version> <modes> [<level> <floor> <ceil> <trim>
+    // <tentacles> <leds>]: since 1.2.0 the microphone's calibration, so the roster can show
+    // whether the jellies hear alike, and the tentacles the jelly counts for its current.
     void format_hello(char* line, size_t n, const char* id, const char* their_role, int slot,
                       const char* ip, const char* version, int modes,
-                      float level, float floor, float ceil, float trim)
+                      float level, float floor, float ceil, float trim, int tentacles, int tentacle_leds)
     {
-        snprintf(line, n, "HELLO %s %s %d %s %s %d %.2f %.0f %.0f %.2f", id, their_role, slot, ip, version, modes,
-                 level, floor, ceil, trim);
+        if (tentacles >= 0)
+            snprintf(line, n, "HELLO %s %s %d %s %s %d %.2f %.0f %.0f %.2f %d %d", id, their_role, slot, ip, version,
+                     modes, level, floor, ceil, trim, tentacles, tentacle_leds);
+        else
+            snprintf(line, n, "HELLO %s %s %d %s %s %d %.2f %.0f %.0f %.2f", id, their_role, slot, ip, version,
+                     modes, level, floor, ceil, trim);
     }
 
     void send_hello()
@@ -344,7 +350,7 @@ namespace
         char line[NET_LINE_MAX];
         format_hello(line, sizeof line, my_id, state.is_ap ? "AP" : "STA", state.slot, my_ip(),
                      JellConfig::VERSION, (int)JellConfig::DisplayMode::Count,
-                     g_local_level, g_local_floor, g_local_ceiling, g_trim);
+                     g_local_level, g_local_floor, g_local_ceiling, g_trim, g_tentacles, g_tentacle_leds);
         send_line(line);
     }
 
@@ -354,7 +360,7 @@ namespace
         char line[NET_LINE_MAX];
         format_hello(line, sizeof line, my_id, "AP", state.slot, my_ip(),
                      JellConfig::VERSION, (int)JellConfig::DisplayMode::Count,
-                     g_local_level, g_local_floor, g_local_ceiling, g_trim);
+                     g_local_level, g_local_floor, g_local_ceiling, g_trim, g_tentacles, g_tentacle_leds);
         send_to(line, ip, port);
 
         const uint64_t now = time_us_64();
@@ -364,7 +370,7 @@ namespace
             if (now - m.last_seen_us > (uint64_t)JellConfig::NET_MEMBER_TIMEOUT_MS * 1000)
                 continue;
             format_hello(line, sizeof line, m.id, m.is_app ? "APP" : "STA", m.slot, m.ip, m.version, m.modes,
-                         m.level, m.floor, m.ceil, m.trim);
+                         m.level, m.floor, m.ceil, m.trim, m.tentacles, m.tentacle_leds);
             send_to(line, ip, port);
         }
     }
@@ -698,7 +704,7 @@ namespace
     }
 
     void roster_seen(const char* id, bool is_station, bool is_app, const char* ip, const char* version, int modes,
-                     float level, float floor, float ceil, float trim)
+                     float level, float floor, float ceil, float trim, int tentacles, int tentacle_leds)
     {
         Member* m = roster_find(id);
         if (m == nullptr)
@@ -746,6 +752,8 @@ namespace
         m->floor = floor;
         m->ceil = ceil;
         m->trim = trim;
+        m->tentacles = tentacles;
+        m->tentacle_leds = tentacle_leds;
 
         if (is_station || is_app)
         {
@@ -1126,12 +1134,39 @@ void Net::handle_line(const char* line, bool local)
                 g_trim = v;
                 Settings::note_trim(v);
                 log("my microphone trim is now %.2f", v);
+                hello_reply_due_us = time_us_64() + 100000;
             }
             else if (local || state.is_ap)
             {
                 // From the web page or a button, or from an app (which can only reach the
                 // AP): pass it on so the addressed jelly hears it.
                 snprintf(out, sizeof out, "TRIM %s %.2f", id, v);
+                send_line(out);
+            }
+        }
+    }
+    else if (strcmp(verb, "TENTACLES") == 0)
+    {
+        // TENTACLES <id> <count> <leds>: how many tentacles hang on one jelly and how many
+        // LEDs each has, so its current estimate counts what is really there. Kept in its
+        // flash; passed on like TRIM.
+        char id[8];
+        int count, leds;
+        if (next_word(args, id, sizeof id) && next_int(args, count) && next_int(args, leds))
+        {
+            count = count < 0 ? 0 : (count > JellConfig::NUMBER_OF_TENTACLES ? JellConfig::NUMBER_OF_TENTACLES : count);
+            leds = leds < 0 ? 0 : (leds > JellConfig::NUMBER_LEDS_IN_EACH_TENTACLE ? JellConfig::NUMBER_LEDS_IN_EACH_TENTACLE : leds);
+            if (strcmp(id, my_id) == 0)
+            {
+                g_tentacles = count;
+                g_tentacle_leds = leds;
+                Settings::note_tentacles(count, leds);
+                log("I count %d tentacles of %d LEDs now", count, leds);
+                hello_reply_due_us = time_us_64() + 100000; // the roster shows it without waiting for the keepalive
+            }
+            else if (local || state.is_ap)
+            {
+                snprintf(out, sizeof out, "TENTACLES %s %d %d", id, count, leds);
                 send_line(out);
             }
         }
@@ -1236,6 +1271,11 @@ void Net::handle_line(const char* line, bool local)
             float level = 0.0f, floor = 0.0f, ceil = 0.0f, trim = 0.0f; // 1.2.0 and later
             if (!(next_float(args, level) && next_float(args, floor) && next_float(args, ceil) && next_float(args, trim)))
                 level = floor = ceil = trim = 0.0f;
+            int tentacles = -1, tentacle_leds = -1; // 1.2.0 and later
+            if (!(trim > 0.0f && next_int(args, tentacles) && next_int(args, tentacle_leds))
+                || tentacles < 0 || tentacles > JellConfig::NUMBER_OF_TENTACLES
+                || tentacle_leds < 0 || tentacle_leds > JellConfig::NUMBER_LEDS_IN_EACH_TENTACLE)
+                tentacles = tentacle_leds = -1;
 
             if (state.is_ap && strcmp(id, my_id) != 0 && plain_word(id, "") && plain_word(their_role, ""))
             {
@@ -1243,7 +1283,7 @@ void Net::handle_line(const char* line, bool local)
                 // of everything we send, because phones can't receive broadcasts.
                 const bool is_app = strcmp(their_role, "APP") == 0;
                 const bool is_station = strcmp(their_role, "STA") == 0;
-                roster_seen(id, is_station, is_app, ip, version, modes, level, floor, ceil, trim);
+                roster_seen(id, is_station, is_app, ip, version, modes, level, floor, ceil, trim, tentacles, tentacle_leds);
                 if (is_app && current_rx_us != 0)
                 {
                     subscriber_seen(&current_from, current_from_port);
@@ -1298,9 +1338,13 @@ void Net::init()
         (int)JellConfig::DisplayMode::Count);
 
     state = JellState{};
-    float trim = JellConfig::DEFAULT_TRIM;
-    if (Settings::load(state, trim))
-        g_trim = trim;
+    Settings::Local local = {JellConfig::DEFAULT_TRIM, JellConfig::DEFAULT_TENTACLES, JellConfig::DEFAULT_TENTACLE_LEDS};
+    if (Settings::load(state, local))
+    {
+        g_trim = local.trim;
+        g_tentacles = local.tentacles;
+        g_tentacle_leds = local.tentacle_leds;
+    }
     publish();
 
     if (cyw43_arch_init_with_country(COUNTRY) != 0)
@@ -1378,6 +1422,7 @@ size_t Net::write_status_json(char* buf, size_t n)
         state.brightness, state.hue_offset, state.cycle_period_s, state.slot);
     put(",\"noodleFollow\":%s", state.noodle_follow ? "true" : "false");
     put(",\"sens\":%.2f,\"trim\":%.2f,\"floor\":%.0f,\"ceil\":%.0f", state.sensitivity, g_trim, g_local_floor, g_local_ceiling);
+    put(",\"fitted\":%d,\"fittedLeds\":%d", (int)g_tentacles, (int)g_tentacle_leds);
     put(",\"level\":%.2f,\"ident\":%s,\"uptime\":%lu", g_local_level,
         state.ident_start_master_us != 0 ? "true" : "false", (unsigned long)(now / 1000000));
     put(",\"ring\":%d,\"tentacles\":%d,\"tentacleLeds\":%d,\"noodles\":%d",
@@ -1399,6 +1444,8 @@ size_t Net::write_status_json(char* buf, size_t n)
         put(",\"modes\":%d,\"age\":%lu", m.modes, (unsigned long)(age_us / 1000000));
         if (m.trim > 0.0f)
             put(",\"level\":%.2f,\"floor\":%.0f,\"ceil\":%.0f,\"trim\":%.2f", m.level, m.floor, m.ceil, m.trim);
+        if (m.tentacles >= 0)
+            put(",\"fitted\":%d,\"fittedLeds\":%d", m.tentacles, m.tentacle_leds);
         put("}");
         first = false;
     }

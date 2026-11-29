@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <functional>
 
 #include "hardware/sync.h" // __dmb
 #include "jell_config.hpp"
@@ -65,13 +66,18 @@ void Canvas::limit_current()
         current_factor_ = 1.0f;
         return;
     }
-    uint32_t tentacle_sum = 0;
-    int leds = ring.count();
+    // Only the LEDs actually fitted draw current: the first fitted_leds_ of each tentacle,
+    // and of the tentacles the brightest fitted_tentacles_, whichever headers they hang on.
+    const int fitted = std::clamp((int)fitted_tentacles_, 0, JellConfig::NUMBER_OF_TENTACLES);
+    const int fitted_leds = std::clamp((int)fitted_leds_, 0, JellConfig::NUMBER_LEDS_IN_EACH_TENTACLE);
+    uint32_t sums[JellConfig::NUMBER_OF_TENTACLES];
     for (int i = 0; i < JellConfig::NUMBER_OF_TENTACLES; i++)
-    {
-        tentacle_sum += spokes[i].colour_sum();
-        leds += spokes[i].count();
-    }
+        sums[i] = spokes[i].colour_sum(fitted_leds);
+    std::sort(sums, sums + JellConfig::NUMBER_OF_TENTACLES, std::greater<uint32_t>());
+    uint32_t tentacle_sum = 0;
+    for (int i = 0; i < fitted; i++)
+        tentacle_sum += sums[i];
+    const int leds = ring.count() + fitted * fitted_leds;
     // Board, dark LEDs and the noodles at full: what scaling the LEDs cannot take away.
     const float fixed_ma = JellConfig::BOARD_MA + JellConfig::LED_DARK_MA * (float)leds
                          + JellConfig::NOODLE_MA * (float)JellConfig::NUMBER_OF_NOODLES;

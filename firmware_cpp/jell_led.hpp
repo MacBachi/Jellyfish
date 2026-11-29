@@ -231,6 +231,17 @@ public:
     // Sum of all colour bytes of the prepared frame, for the current estimate.
     uint32_t colour_sum() const { return channel_sum; }
 
+    // The same for the first n LEDs only: the part of the string actually fitted.
+    uint32_t colour_sum(int n) const
+    {
+        if (n >= numLEDs)
+            return channel_sum;
+        uint32_t sum = 0;
+        for (int i = 0; i < n * 3; i++)
+            sum += rgb_out[i];
+        return sum;
+    }
+
     // Scale the prepared frame by factor/256 (0..256), every colour byte alike. Rounds down,
     // so the result never exceeds what was asked for.
     void scale_frame(uint32_t factor)

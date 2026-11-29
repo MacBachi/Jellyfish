@@ -95,11 +95,14 @@ while the strips go down.
 
 Since 1.2.0 the firmware also limits the current to 1.5 A (`JELL_CURRENT_LIMIT_MA`). It cannot measure
 it, the board has no sensor: every frame it estimates the current from the colours it is about to send,
-with the cautious figures (60 mA LEDs in the ring, 48 mA in the tentacles, all seven tentacles of
-sixteen counted whether fitted or not), and above the limit scales the whole frame down evenly. The
-dim modes are never touched; the bright ones at full brightness end up at roughly a third to two
-thirds of the slider, the brightest moments of a mode most. At half brightness only the ambient
-modes, SOS, the channel test and the loud sound modes are dimmed, and at the default 20 % nothing.
+with the cautious figures (60 mA LEDs in the ring, 48 mA in the tentacles), and above the limit
+scales the whole frame down evenly. Of the tentacles it counts only what the jelly was told hangs on
+it: `TENTACLES <id> <count> <leds>`, the −/+ next to each jelly in the roster of the web page, kept in
+the jelly's flash, 4 × 12 until told otherwise. It counts the brightest tentacles, so it does not
+matter which headers they hang on, but a jelly with more or longer tentacles than it was told about
+can draw more than the limit. With 4 × 12 the dim modes are never touched; the bright ones at full
+brightness keep roughly 40 to 90 % of the slider, the ambient modes and the loud sound modes the
+least. At half brightness only those are dimmed, and at the default 20 % nothing.
 `power_sim` shows the factor per mode in its last column. A jelly whose LEDs are fed straight from
 the supply can turn the limit off with `-DJELL_CURRENT_LIMIT_MA=0`.
 
@@ -215,9 +218,10 @@ nc -lu 4210                     # in a second terminal: watch heartbeats, beats 
 | `HELLO` | roll call: every jelly answers `HELLO <id> <AP\|STA> <slot> <ip> <version> <modes>` |
 | `SENS <0.1..3>` | sound sensitivity for the whole bloom, like `BRIGHT`: a gain on every microphone-driven value. Carried in STATE. |
 | `TRIM <id> <0.25..4>` | one jelly's own correction on top of `SENS`, for a microphone that hears louder or softer than the others. The jelly keeps it in flash. |
+| `TENTACLES <id> <0..7> <0..16>` | how many tentacles hang on one jelly and how many LEDs each has, for its current limit (default 4 × 12). All headers are driven either way. The jelly keeps it in flash. |
 | `TEMPO <period_us> <anchor_us> <conf>` | sent by the AP with every STATE: the tempo its microphone hears, as beat period, the master time of one beat and a confidence 0..1. Stations run Pulse and the other tempo-driven modes on it, so the bloom breathes together and a jelly that joins is in step at once. |
 | `BEAT [<n>]` | a beat. The AP sends one for every beat its microphone hears, numbered with its running count, so all jellies agree on which beat this is (Relay walks on it) and a lost packet heals with the next. Send a bare `BEAT` to the AP to trigger one by hand. |
-| `HELLO <id> <role> <slot> <ip> [<version> <modes> [<level> <floor> <ceil> <trim>]]` | who is here. Jellies send one every 10 s; since 1.2.0 the last four fields are the microphone's calibration, which the roster on the web page shows. |
+| `HELLO <id> <role> <slot> <ip> [<version> <modes> [<level> <floor> <ceil> <trim> <tentacles> <leds>]]` | who is here. Jellies send one every 10 s; since 1.2.0 they add the microphone's calibration and the tentacles they count, which the roster on the web page shows. |
 | `HELLO <id> APP <slot> <ip> [<version> <modes>]` | register as an app: get a colour slot and unicast copies of everything the AP sends (STATE, BEAT, IDENT, SLOT) plus a `LEVEL 0..1` microphone stream, for 15 s per HELLO. The AP answers with its own `HELLO` and one for every jelly it has heard from lately, and passes later jelly `HELLO`s on, so the app has the whole roster. Phones need this because iOS does not let apps receive broadcasts. |
 
 The USB serial console prints the election, role changes, every command sent or received, and the time

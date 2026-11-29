@@ -145,6 +145,7 @@ int main(int argc, char** argv)
         canvas.clear();
         canvas.begin_crossfade(1.0f);
         canvas.set_global(brightness, 0.0f);
+        canvas.set_fitted(tent_count, tent_len);
         double peak[NMODELS] = {}, sum[NMODELS] = {};
         double min_factor = 1.0, sum_factor = 0.0;
         int frames = 0;

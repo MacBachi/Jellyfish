@@ -87,8 +87,15 @@ public:
         float estimate_ma() const { return estimate_ma_; }
         float current_factor() const { return current_factor_; }
 
+        // How many tentacles hang on this jelly and how many LEDs each has, for the current
+        // estimate. Every header is still driven; only the fitted LEDs are counted, and of
+        // the tentacles the brightest ones, so it does not matter which headers are used.
+        void set_fitted(int tentacles, int leds_each) { fitted_tentacles_ = tentacles; fitted_leds_ = leds_each; }
+
     private:
         void limit_current();
+        volatile int fitted_tentacles_ = JellConfig::DEFAULT_TENTACLES;
+        volatile int fitted_leds_ = JellConfig::DEFAULT_TENTACLE_LEDS;
         volatile float estimate_ma_ = 0.0f;
         volatile float current_factor_ = 1.0f;
 
