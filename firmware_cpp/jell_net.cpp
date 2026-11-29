@@ -629,6 +629,18 @@ namespace
         set_scanning();
     }
 
+    // DHCP hands out addresses in lwIP context; the console line is printed from poll().
+    void log_dhcp_lease()
+    {
+        static uint32_t logged = 0;
+        if (dhcp.acks == logged)
+            return;
+        logged = dhcp.acks;
+        log("dhcp: %02x:%02x:%02x:%02x:%02x:%02x has 192.168.4.%u",
+            dhcp.last_mac[0], dhcp.last_mac[1], dhcp.last_mac[2], dhcp.last_mac[3], dhcp.last_mac[4],
+            dhcp.last_mac[5], (unsigned)dhcp.last_ip);
+    }
+
     void become_ap()
     {
         // The station interface stays up: the AP keeps scanning for a rival network.
@@ -1568,17 +1580,7 @@ void Net::poll()
         }
 
     case Role::AccessPoint:
-    {
-        // DHCP hands out addresses in lwIP context; the console line is printed here.
-        static uint32_t dhcp_acks_logged = 0;
-        if (dhcp.acks != dhcp_acks_logged)
-        {
-            dhcp_acks_logged = dhcp.acks;
-            log("dhcp: %02x:%02x:%02x:%02x:%02x:%02x has 192.168.4.%u",
-                dhcp.last_mac[0], dhcp.last_mac[1], dhcp.last_mac[2], dhcp.last_mac[3], dhcp.last_mac[4],
-                dhcp.last_mac[5], (unsigned)dhcp.last_ip);
-        }
-    }
+        log_dhcp_lease();
         if (rival_seen)
         {
             uint8_t rival[6];
