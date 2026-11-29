@@ -22,11 +22,19 @@ enum class ColourOrder
     BGR
 };
 
+// Any finite hue to 0..360. fmodf is a library call and keeps the sign; this is two
+// instructions on the M33's FPU (floorf is a single vrintm) and runs per pixel.
+static inline float wrap_hue(float h)
+{
+    h -= 360.0f * floorf(h * (1.0f / 360.0f));
+    return h < 360.0f ? h : 0.0f;
+}
+
 // Interpolate between two hues the short way round the colour circle.
 static inline float hue_lerp_shortest(float a, float b, float t)
 {
-    const float d = fmodf(b - a + 540.0f, 360.0f) - 180.0f; // -180..180
-    return fmodf(a + d * t + 360.0f, 360.0f);
+    const float d = wrap_hue(b - a + 180.0f) - 180.0f; // -180..180
+    return wrap_hue(a + d * t);
 }
 
 class LedString
@@ -105,8 +113,7 @@ public:
     {
         if (index >= 0 && index < numLEDs)
         {
-            h_buf[index] = fmodf(h, 360.0f); // Ensure hue is in bounds
-            if (h_buf[index] < 0) h_buf[index] += 360.0f;
+            h_buf[index] = wrap_hue(h);
 
             s_buf[index] = std::clamp(s, 0.0f, 1.0f);
             v_buf[index] = std::clamp(v, 0.0f, 1.0f);
@@ -148,10 +155,14 @@ public:
         }
     }
 
-    // Send the buffer to the strip. brightness (0..1) and hue_offset (degrees) are applied
-    // only in the conversion to RGB; the stored HSV values stay untouched. mix < 1 blends
-    // from the snapshot towards the live buffer (see blended_pixel).
-    void paint_string(float brightness = 1.0f, float hue_offset = 0.0f, float mix = 1.0f)
+    // Turn the buffer into the frame for the strip; push() sends it. brightness (0..1) and
+    // hue_offset (degrees) are applied only in the conversion to RGB; the stored HSV values
+    // stay untouched. mix < 1 blends from the snapshot towards the live buffer (see
+    // blended_pixel). The whole frame is computed before anything goes out: computing a
+    // pixel between pushes left gaps on the data line, and a strip with a short reset
+    // threshold latches in such a gap (the LEDs before it show the new picture, the rest
+    // the old one).
+    void prepare_frame(float brightness = 1.0f, float hue_offset = 0.0f, float mix = 1.0f)
     {
         for (int i = 0; i < numLEDs; i++)
         {
@@ -213,16 +224,14 @@ public:
             words[i] = pixel << 8u;
         }
 
-        // Push the finished frame back to back. Computing a pixel between pushes left gaps
-        // on the data line, and a strip with a short reset threshold latches in such a gap:
-        // the LEDs before it show the new picture, the rest keep the old one. Long rings
-        // during a crossfade were the worst case.
-        for (int i = 0; i < numLEDs; i++)
-            pio_sm_put_blocking(pio, sm, words[i]);
-        sleep_us(100);
     }
 
-    // The colours sent with the last paint_string(), 3 bytes (R, G, B) per LED.
+    // Send LED i of the prepared frame; waits while the state machine's FIFO is full.
+    // Canvas::show() feeds all strings in turn, one LED each, so every FIFO stays topped up
+    // and the whole jelly takes as long as its longest string instead of the sum of all.
+    void push(int i) const { pio_sm_put_blocking(pio, sm, words[i]); }
+
+    // The colours of the last prepare_frame(), 3 bytes (R, G, B) per LED.
     const uint8_t* last_rgb() const { return rgb_out; }
     int count() const { return numLEDs; }
 
@@ -271,7 +280,7 @@ public:
         }
     }
 
-    // Clear the buffer to black. Nothing reaches the LEDs until the next paint_string().
+    // Clear the buffer to black. Nothing reaches the LEDs until the next Canvas::show().
     void off()
     {
         for (int i = 0; i < numLEDs; i++)
@@ -325,7 +334,7 @@ private:
 
     float *h_buf, *s_buf, *v_buf;
     float *snap_h, *snap_s, *snap_v; // frozen picture for crossfades
-    uint8_t* rgb_out;                // what the last paint_string() sent, as RGB
+    uint8_t* rgb_out;                // what the last prepare_frame() made, as RGB
     uint32_t* words;                 // the frame as PIO words, pushed in one go
 
     // Coordinate buffers
@@ -343,7 +352,7 @@ private:
         }
         else
         {
-            h = fmodf(h, 360.0f) / 60.0f;
+            h = wrap_hue(h) / 60.0f; // hue_offset can take it below 0 or past 360
             int i = (int)h;
             float f = h - i;
             float p = v * (1.0f - s);

@@ -60,10 +60,26 @@ void Canvas::show(float mix)
 {
     mix = std::clamp(mix, 0.0f, 1.0f);
 
-    ring.paint_string(brightness_, hue_offset_, mix);
-
+    ring.prepare_frame(brightness_, hue_offset_, mix);
+    int longest = ring.count();
     for (int i = 0; i < JellConfig::NUMBER_OF_TENTACLES; i++)
-        spokes[i].paint_string(brightness_, hue_offset_, mix);
+    {
+        spokes[i].prepare_frame(brightness_, hue_offset_, mix);
+        longest = std::max(longest, spokes[i].count());
+    }
+
+    // Feed every string one LED per round. Each state machine sends at the same rate, so
+    // all FIFOs stay full and no string sees a gap; pushing the strings one after another
+    // blocked for the sum of all of them (about 5 ms of a 7 ms frame on a 94-LED jelly).
+    // No reset pause is needed at the end: the next frame is a whole audio buffer away.
+    for (int i = 0; i < longest; i++)
+    {
+        if (i < ring.count())
+            ring.push(i);
+        for (int t = 0; t < JellConfig::NUMBER_OF_TENTACLES; t++)
+            if (i < spokes[t].count())
+                spokes[t].push(i);
+    }
 
     // The noodles follow the brightness only if asked to; otherwise they run at what the
     // build allows, so turning the strips down leaves the jelly's glow alone.

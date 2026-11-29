@@ -68,6 +68,7 @@ namespace
     uint32_t g_head_len = 0;
     // Erase sector 0 of the target (at begin and after a failure), from the main loop.
     volatile bool g_erase_head_pending = false;
+    bool g_retire_pending = false; // main loop only
 
     uint32_t offset_of(int partition)
     {
@@ -87,7 +88,7 @@ namespace
         g_error = why;
         g_ota = State::Failed;
         g_erase_head_pending = true; // no trace of the attempt may stay bootable
-        printf("ota: failed: %s\n", why);
+        // No printf: begin() runs in lwIP's interrupt context. OTA::poll() logs the change.
     }
 
     // ---- flash, with core 1 parked between frames (see jell_settings.cpp)
@@ -308,10 +309,25 @@ namespace
             return;
         }
         g_buy_pending = false;
+        g_retire_pending = true;
+        printf("ota: update confirmed\n");
+    }
+
+    // After a buy the old partition loses its image, so the bootrom never picks it again.
+    // Retried until it works: the core-1 lockout can time out like any flash write.
+    void retire_if_due()
+    {
+        static uint64_t next_try_us = 0;
+        if (!g_retire_pending || time_us_64() < next_try_us)
+            return;
+        next_try_us = time_us_64() + 5000000;
         const int other = g_running == 0 ? 1 : 0;
         const FlashOp retire = {offset_of(other), nullptr, 0};
-        flash_op(retire);
-        printf("ota: update confirmed, partition %d retired\n", other);
+        if (flash_op(retire))
+        {
+            g_retire_pending = false;
+            printf("ota: partition %d retired\n", other);
+        }
     }
 }
 
@@ -338,6 +354,7 @@ bool OTA::capable()
 void OTA::poll()
 {
     buy_if_due();
+    retire_if_due();
     if (g_erase_head_pending)
         erase_target_head();
     if (g_chunk_ready)
@@ -346,6 +363,17 @@ void OTA::poll()
     {
         g_finish_requested = false;
         verify_and_reboot();
+    }
+    // State changes made in lwIP context (begin, a refused begin) are logged here.
+    static State logged = State::Idle;
+    const State now_state = g_ota;
+    if (now_state != logged)
+    {
+        if (now_state == State::Receiving)
+            printf("ota: receiving %lu bytes for partition %d\n", (unsigned long)g_size, target_partition());
+        else if (now_state == State::Failed)
+            printf("ota: failed: %s\n", g_error);
+        logged = now_state;
     }
     if (g_ota == State::Rebooting && time_us_64() >= g_reboot_at_us)
     {
@@ -361,7 +389,9 @@ bool OTA::begin(const char* args)
         g_error = "no partition table; update this jelly over USB once";
         return false;
     }
-    if (g_ota == State::Verifying || g_ota == State::Rebooting || g_chunk_ready)
+    // g_finish_requested: the last image is about to be checked; a begin now would be
+    // accepted and then failed by that check.
+    if (g_ota == State::Verifying || g_ota == State::Rebooting || g_chunk_ready || g_finish_requested)
         return false;
     if (!target_is_free())
     {
@@ -394,7 +424,6 @@ bool OTA::begin(const char* args)
     g_error = "";
     g_erase_head_pending = true; // a bootable leftover from an earlier attempt goes first
     g_ota = State::Receiving;
-    printf("ota: receiving %lu bytes for partition %d\n", size, target_partition());
     return true;
 }
 

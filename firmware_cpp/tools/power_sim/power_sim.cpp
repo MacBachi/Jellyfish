@@ -61,9 +61,10 @@ constexpr double PICO_mA = 80.0;   // Pico 2 W, WLAN up, no power saving
 constexpr double NOODLE_mA = 10.0; // one noodle at full level, through its series resistor
 
 const char* NAMES[] = {"Breathe", "Glimmer", "Aurora", "Current", "Lantern", "Moonlight", "Drizzle",
-                       "Fireflies", "Swarm", "Whisper", "Playlist", "Mic field", "Mic drops", "Palette",
-                       "Palette cycle", "Ambient rainbow", "Ambient deepsea", "Mic level check",
-                       "LED channel test", "SOS"};
+                       "Fireflies", "Swarm", "Whisper", "Playlist", "Mic field", "Mic drops", "Sundown",
+                       "Tide", "Pulse", "Rise", "Voice", "Relay 1/4", "Palette", "Palette cycle",
+                       "Ambient rainbow", "Ambient deepsea", "Mic level check", "LED channel test",
+                       "SOS", "Relay 4/4"};
 static_assert(sizeof(NAMES) / sizeof(NAMES[0]) == (int)DM::Count, "one name per mode");
 
 // Same dispatch as render_mode() in JellyFloatOS.cpp, minus Playlist (it only picks one of these).
@@ -90,6 +91,13 @@ void render(DM mode, float time, const AudioFrame& audio, bool beat, int slot)
     case DM::Swarm: effect_swarm(canvas, time, slot); break;
     case DM::Whisper: effect_whisper(canvas, audio, time); break;
     case DM::SOS: effect_sos(canvas, time); break;
+    case DM::Sundown: effect_sundown(canvas, audio, time); break;
+    case DM::Tide: effect_tide(canvas, audio, time); break;
+    case DM::Pulse: effect_pulse(canvas, audio, time); break;
+    case DM::Rise: effect_rise(canvas, audio, time); break;
+    case DM::Voice: effect_voice(canvas, audio, time); break;
+    case DM::Relay: effect_relay(canvas, audio, time, slot, beat ? 1u : 0u, 1); break;
+    case DM::Relay_Bar: effect_relay(canvas, audio, time, slot, beat ? 1u : 0u, 4); break;
     default: break;
     }
 }

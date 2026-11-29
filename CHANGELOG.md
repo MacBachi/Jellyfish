@@ -40,6 +40,15 @@ entries start where the fork diverged.
   a restart and a name per port, and a staggered start after power-up: one port every two seconds.
 
 ### Changed
+- The microphone's DC offset is followed slowly across buffers instead of being subtracted
+  per 7 ms buffer. That subtraction worked as a high-pass at 143 Hz: it took most of a
+  50-60 Hz kick away from the bass band and added a 143 Hz sawtooth to it. Beats on the kick
+  should come through clearer; check the sound modes by ear.
+- The LED strings are fed in turn, one LED each, instead of one string after another: a frame
+  takes as long as the ring alone (about 2.9 ms) instead of all strings together (about
+  5.3 ms of a 7 ms frame on a 94-LED jelly), which left almost no room before audio buffers
+  were lost. Per-pixel hue wrapping and two double-precision constants in the default and
+  ambient modes no longer go through library calls.
 - How loud a sound counts is now measured against each jelly's own recent range: a floor that
   follows the quiet moments and a ceiling that follows the loud ones, both over about a
   minute. The old fixed clamps made the level depend on the sound pressure at the microphone,
@@ -68,6 +77,35 @@ entries start where the fork diverged.
   station clamps the AP's STATE like its own commands.
 - Writing the Find My key could cut an LED push short; every flash write now waits for core 1
   to finish its frame. The tempo console line could show an age of years.
+- A jelly alone could stay in the election for good, fast-blinking and never becoming the
+  AP, when the chip never finished the scan running at the end of the waiting time. A scan
+  that did not start no longer counts as the last listen either, and is retried after a
+  pause instead of on every loop.
+- The AP handed out only 8 addresses, each for 24 h: a bloom of six with three phones used
+  them all, and the next jelly kept joining without ever getting an address. Now 24
+  addresses with a 2 h lease. The DHCP server's sockets are opened and closed under the lwIP
+  lock, and it reads options only from a zeroed buffer.
+- Two more console prints ran inside lwIP's interrupt (a phone getting an address, an update
+  starting or being refused), the kind of print that hung a station in 1.0. They are logged
+  from the main loop now.
+- An AP short of network buffers (stalled browser connections) took that for a dead
+  interface, restarted it and dropped the whole bloom. Only real send errors count now.
+- A HELLO with an id of 5 to 7 characters never matched its own roster entry, so every hello
+  took a new colour slot until the roster was full. Words too long for their field are
+  refused instead of cut, and roster fields (id, version, address) may hold only plain
+  characters, so nothing in them can turn into markup on the web page.
+- After an update was confirmed, a failed erase of the old partition went unnoticed and the
+  jelly could come back on the old firmware after a power cycle; it is retried until it
+  works. An update started in the instant between the last chunk and its check is refused
+  instead of accepted and then failed.
+- A station's clock now follows the AP's from the least delayed of its last 16 STATE lines,
+  like the app; before, every 50 ms of Wi-Fi delay made it jump and jump back.
+- The animation clock lost precision as the AP's uptime grew: after a day and a half the
+  fast flicker moved in 15 ms steps, after twelve days the whole jelly ran at about 8 frames
+  a second. It wraps every 4.5 h now, on every jelly at the same moment, behind a crossfade.
+- Hues below 0 (a negative hue shift) came out in the wrong colour.
+- The mic level check mode printed a line per frame and could stall the LEDs when the
+  terminal did not keep up; it prints about 9 a second now.
 - App: hardening and stability.
   - A garbled or hostile line from the network (a NaN, infinity, a huge number, a broken
     address) could crash the app on every phone at once; every number is now checked and

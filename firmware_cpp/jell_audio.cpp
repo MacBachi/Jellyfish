@@ -30,6 +30,7 @@ Microphone::Microphone(int32_t samp_size)
     sample_size = samp_size;
 
     // One-pole coefficients for the two corners of the filter bank.
+    k_dc = 1.0f - expf(-2.0f * (float)M_PI * DC_CORNER_HZ / SAMPLE_RATE_HZ);
     k_bass = 1.0f - expf(-2.0f * (float)M_PI * BASS_CORNER_HZ / SAMPLE_RATE_HZ);
     k_treble = 1.0f - expf(-2.0f * (float)M_PI * TREBLE_CORNER_HZ / SAMPLE_RATE_HZ);
     k_mel_lo = 1.0f - expf(-2.0f * (float)M_PI * MELODY_LOW_HZ / SAMPLE_RATE_HZ);
@@ -151,17 +152,23 @@ AudioFrame Microphone::capture(float gain)
         sum += samples[i];
     }
 
-    // Calculate the DC offset (mean)
+    // The buffer's mean, for the console; the first one also starts the DC tracker.
     frame.mean = sum / frame.sample_count;
+    if (!dc_ready)
+    {
+        dc = (float)frame.mean;
+        dc_ready = true;
+    }
 
-    // Pass 2: Remove DC offset, find peak, and split the signal into three bands. The
+    // Pass 2: Remove the DC offset, find peak, and split the signal into three bands. The
     // samples are scaled down first: squaring 24-bit values overflows a float's precision.
     int32_t peak = 0;
     int64_t sum_of_squares = 0;
     float bass_sq = 0.0f, mid_sq = 0.0f, melody_sq = 0.0f, treble_sq = 0.0f;
     for (int i = 0; i < frame.sample_count; i++)
     {
-        samples[i] -= frame.mean;
+        dc += ((float)samples[i] - dc) * k_dc;
+        samples[i] -= (int32_t)dc;
         if (abs(samples[i]) > peak)
             peak = abs(samples[i]);
         sum_of_squares += (int64_t)samples[i] * samples[i];
@@ -227,11 +234,11 @@ AudioFrame Microphone::capture(float gain)
     else
         smoothed_level = smoothed_level * level_keep;
 
-    if (smoothed_level < 0.05)
+    if (smoothed_level < 0.05f)
         smoothed_level = 0.05f;
 
         
-    if ((frame.level > smoothed_peak) and (frame.level > 0.5))
+    if ((frame.level > smoothed_peak) and (frame.level > 0.5f))
         smoothed_peak = frame.level;
     else
         smoothed_peak = smoothed_peak * level_keep;

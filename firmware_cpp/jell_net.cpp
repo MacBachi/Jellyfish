@@ -1,5 +1,6 @@
 #include "jell_net.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdarg>
@@ -108,11 +109,30 @@ namespace
     bool have_offset = false;
     int64_t offset_us = 0;
     int offset_log_counter = 0;
+    // The last STATE samples of `ap_time - rx_time`. Delay only ever makes a sample smaller
+    // (station power save holds broadcasts back until the next beacon, 10 to 300 ms), so
+    // the best guess is the largest recent one; the offset slews towards it. Same scheme as
+    // the app's TimeSync.
+    static constexpr int OFFSET_WINDOW = 16;
+    static constexpr int64_t OFFSET_JUMP_US = 500000;
+    int64_t offset_samples[OFFSET_WINDOW];
+    int offset_count = 0, offset_next = 0;
+    int offset_low_streak = 0; // samples in a row far below: one late packet must not pull it back
+
+    void offset_restart(int64_t fresh)
+    {
+        offset_samples[0] = fresh;
+        offset_count = 1;
+        offset_next = 1;
+        offset_low_streak = 0;
+        offset_us = fresh;
+        have_offset = true;
+    }
 
     // ---- roster (AP): who is here and which colour slot they got ----
     struct Member
     {
-        char id[5];
+        char id[8]; // the same size as every parse buffer, so a stored id always matches again
         int slot;
         bool is_app;
         char ip[16];
@@ -193,7 +213,13 @@ namespace
         ip_addr_t bcast;
         IP4_ADDR(ip_2_ip4(&bcast), 192, 168, 4, 255);
         const err_t err = send_datagram(line, &bcast, JellConfig::NET_PORT);
-        if (err != ERR_OK)
+        if (err == ERR_MEM)
+        {
+            // Out of buffers (stalled web connections hold the heap for a while): not a dead
+            // interface, and restarting it would drop the whole bloom without freeing any.
+            log("send failed, no memory: %s", line);
+        }
+        else if (err != ERR_OK)
         {
             log("send failed (%d): %s", (int)err, line);
             send_fail_streak++;
@@ -447,13 +473,25 @@ namespace
 
     uint64_t scan_started_us = 0;
 
-    void start_scan()
+    // A scan that did not start is retried after a pause, not on the very next poll.
+    uint64_t scan_retry_us = 0;
+    uint64_t final_scan_since_us = 0; // when the election's last listen was due
+
+    bool start_scan()
     {
+        const uint64_t now = time_us_64();
+        if (now < scan_retry_us)
+            return false;
         cyw43_wifi_scan_options_t opts = {};
         const int err = cyw43_wifi_scan(&cyw43_state, &opts, nullptr, on_scan_result);
         if (err != 0)
+        {
             log("scan start failed (%d)", err);
-        scan_started_us = time_us_64();
+            scan_retry_us = now + 500000;
+            return false;
+        }
+        scan_started_us = now;
+        return true;
     }
 
     // A scan the chip never reports as finished would keep the election waiting forever.
@@ -564,7 +602,9 @@ namespace
         log("second AP %02x:%02x:%02x:%02x:%02x:%02x on %s; ours is %02x:%02x:%02x:%02x:%02x:%02x, stepping down to join it",
             rival[0], rival[1], rival[2], rival[3], rival[4], rival[5], JellConfig::WIFI_SSID,
             ap_mac[0], ap_mac[1], ap_mac[2], ap_mac[3], ap_mac[4], ap_mac[5]);
+        cyw43_arch_lwip_begin(); // raw lwIP calls; lwIP itself runs in the WLAN interrupt
         dhcp_server_deinit(&dhcp);
+        cyw43_arch_lwip_end();
         cyw43_arch_disable_ap_mode();
         for (Subscriber& s : subscribers)
             s.used = false;
@@ -600,7 +640,9 @@ namespace
         ip_addr_t gw, mask;
         IP4_ADDR(ip_2_ip4(&gw), 192, 168, 4, 1);
         IP4_ADDR(ip_2_ip4(&mask), 255, 255, 255, 0);
+        cyw43_arch_lwip_begin();
         dhcp_server_init(&dhcp, &gw, &mask);
+        cyw43_arch_lwip_end();
 
         role = Net::Role::AccessPoint;
         state.is_ap = true;
@@ -623,7 +665,9 @@ namespace
     // the gap and rejoin; the roster is rebuilt from their hellos.
     void restart_ap_interface()
     {
+        cyw43_arch_lwip_begin(); // raw lwIP calls; lwIP itself runs in the WLAN interrupt
         dhcp_server_deinit(&dhcp);
+        cyw43_arch_lwip_end();
         cyw43_arch_disable_ap_mode();
         for (Subscriber& sub : subscribers)
             sub.used = false;
@@ -703,6 +747,9 @@ namespace
     // Small cursor-based tokenizers; strtof/strtol instead of sscanf, which may lack
     // floating point support in the C library the SDK links.
 
+    // The next space-separated word. One that does not fit is consumed whole and refused:
+    // cut short, its tail used to become the next field, and a long id was stored
+    // truncated, so it never matched itself again.
     bool next_word(const char*& p, char* out, size_t n)
     {
         while (*p == ' ')
@@ -711,7 +758,26 @@ namespace
         while (*p && *p != ' ' && i < n - 1)
             out[i++] = *p++;
         out[i] = 0;
+        if (*p && *p != ' ')
+        {
+            while (*p && *p != ' ')
+                p++;
+            out[0] = 0;
+            return false;
+        }
         return i > 0;
+    }
+
+    // Only letters, digits and the characters in `extra`. Roster fields end up on the web
+    // page and in the app; nothing else is let through, so no field can carry markup.
+    bool plain_word(const char* w, const char* extra)
+    {
+        if (*w == 0)
+            return false;
+        for (; *w; w++)
+            if (!isalnum((unsigned char)*w) && strchr(extra, *w) == nullptr)
+                return false;
+        return true;
     }
 
     bool next_int(const char*& p, int& out)
@@ -843,19 +909,34 @@ namespace
             const int64_t fresh = (int64_t)ap_time - (int64_t)current_rx_us;
             if (!have_offset)
             {
-                offset_us = fresh;
-                have_offset = true;
+                offset_restart(fresh);
                 log("time offset %lld us", (long long)offset_us);
             }
             else
             {
                 const int64_t delta = fresh - offset_us;
-                if (delta > 50000 || delta < -50000)
-                    offset_us = fresh; // snap, something jumped
-                else
-                    offset_us += delta / 4; // slew
-                if (++offset_log_counter % 10 == 0)
-                    log("time offset %lld us (delta %lld)", (long long)offset_us, (long long)delta);
+                // A big step up is the AP's clock jumping (another AP, or it restarted):
+                // follow at once. A big step down is usually one packet held back; follow
+                // only when three in a row say so.
+                offset_low_streak = delta < -OFFSET_JUMP_US ? offset_low_streak + 1 : 0;
+                if (delta > OFFSET_JUMP_US || offset_low_streak >= 3)
+                {
+                    offset_restart(fresh);
+                    log("time offset jumped to %lld us (delta %lld)", (long long)offset_us, (long long)delta);
+                }
+                else if (offset_low_streak == 0)
+                {
+                    offset_samples[offset_next] = fresh;
+                    offset_next = (offset_next + 1) % OFFSET_WINDOW;
+                    if (offset_count < OFFSET_WINDOW)
+                        offset_count++;
+                    int64_t best = offset_samples[0];
+                    for (int i = 1; i < offset_count; i++)
+                        best = std::max(best, offset_samples[i]);
+                    offset_us += (best - offset_us) / 4; // slew
+                    if (++offset_log_counter % 10 == 0)
+                        log("time offset %lld us (delta %lld)", (long long)offset_us, (long long)delta);
+                }
             }
             if (state.time_offset_us != offset_us)
             {
@@ -1136,11 +1217,15 @@ void Net::handle_line(const char* line, bool local)
                 strcpy(version, "?");
             if (!next_int(args, modes))
                 modes = 0;
+            if (!plain_word(ip, "."))
+                strcpy(ip, "?");
+            if (!plain_word(version, ".-+_"))
+                strcpy(version, "?");
             float level = 0.0f, floor = 0.0f, ceil = 0.0f, trim = 0.0f; // 1.2.0 and later
             if (!(next_float(args, level) && next_float(args, floor) && next_float(args, ceil) && next_float(args, trim)))
                 level = floor = ceil = trim = 0.0f;
 
-            if (state.is_ap && strcmp(id, my_id) != 0)
+            if (state.is_ap && strcmp(id, my_id) != 0 && plain_word(id, "") && plain_word(their_role, ""))
             {
                 // Stations and apps both get a colour slot; apps additionally get unicast copies
                 // of everything we send, because phones can't receive broadcasts.
@@ -1398,10 +1483,19 @@ void Net::poll()
             // One complete sweep after the waiting time, started fresh, must find nothing.
             if (!final_scan_started)
             {
-                if (!cyw43_wifi_scan_active(&cyw43_state))
+                // A scan the chip never finishes must not hold the election up for good:
+                // without the stuck check a lone jelly could sit here forever, never AP.
+                if (!cyw43_wifi_scan_active(&cyw43_state) || scan_stuck(now))
                 {
-                    start_scan();
-                    final_scan_started = true;
+                    if (cyw43_wifi_scan_active(&cyw43_state))
+                        log("scan did not finish in %lu ms, starting the last one anyway", (unsigned long)JellConfig::NET_SCAN_STUCK_MS);
+                    // Only a scan that really started counts as the last listen, unless no
+                    // scan would start for a whole stuck period: then the chip is not going to
+                    // listen, and the branch below makes this jelly the AP.
+                    const bool gave_up = now > final_scan_since_us
+                        && now - final_scan_since_us > (uint64_t)JellConfig::NET_SCAN_STUCK_MS * 1000;
+                    if (start_scan() || gave_up)
+                        final_scan_started = true;
                 }
             }
             else if (!cyw43_wifi_scan_active(&cyw43_state) || scan_stuck(now))
@@ -1415,6 +1509,7 @@ void Net::poll()
         {
             log("waiting time over, one last listen before becoming AP");
             final_scan = true;
+            final_scan_since_us = now;
         }
         else if (!cyw43_wifi_scan_active(&cyw43_state) || scan_stuck(now))
         {
@@ -1473,6 +1568,17 @@ void Net::poll()
         }
 
     case Role::AccessPoint:
+    {
+        // DHCP hands out addresses in lwIP context; the console line is printed here.
+        static uint32_t dhcp_acks_logged = 0;
+        if (dhcp.acks != dhcp_acks_logged)
+        {
+            dhcp_acks_logged = dhcp.acks;
+            log("dhcp: %02x:%02x:%02x:%02x:%02x:%02x has 192.168.4.%u",
+                dhcp.last_mac[0], dhcp.last_mac[1], dhcp.last_mac[2], dhcp.last_mac[3], dhcp.last_mac[4],
+                dhcp.last_mac[5], (unsigned)dhcp.last_ip);
+        }
+    }
         if (rival_seen)
         {
             uint8_t rival[6];

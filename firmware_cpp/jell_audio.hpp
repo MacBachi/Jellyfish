@@ -132,6 +132,13 @@ private:
 
     // Filter bank state. It carries across buffers, so the 7 ms window does not limit how
     // low the bass filter can reach.
+    // The microphone's DC offset, followed per sample with a ~10 Hz corner. Subtracting each
+    // 7 ms buffer's own mean instead was a high-pass at the block rate: it took most of a
+    // 50-60 Hz kick away and left a 143 Hz sawtooth in the bass band.
+    static constexpr float DC_CORNER_HZ = 10.0f;
+    float k_dc = 0.0f;
+    float dc = 0.0f;
+    bool dc_ready = false;
     float k_bass = 0.0f, k_treble = 0.0f;
     float lp_bass_1 = 0.0f, lp_bass_2 = 0.0f;
     float lp_split_1 = 0.0f, lp_split_2 = 0.0f;

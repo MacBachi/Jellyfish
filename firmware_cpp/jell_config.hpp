@@ -63,6 +63,13 @@ public:
     // Every mode change blends the previous picture into the new one over this long.
     static constexpr float CROSSFADE_S = 1.0f;
 
+    // The effects get the animation clock as float seconds. A float of the AP's uptime loses
+    // precision (15 ms steps after 36 h, 125 ms after 12 days: fast flicker turns to stairs),
+    // so the clock wraps every 2^14 s, about 4.5 h, where a float still resolves 1 ms. It is
+    // master time, so every jelly wraps at the same moment, behind a crossfade. The app's
+    // engine wraps the same way (JellyEngine.animationWrapUs).
+    static constexpr int64_t ANIMATION_WRAP_US = 16384LL * 1000000LL;
+
     // LEDs in the ring. Also sets the angular spacing of the ring's pixels, so it must match
     // the strip actually fitted. Overridable per build like the network settings below, e.g.
     //   cmake ... -DJELL_RING_LEDS=39

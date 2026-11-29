@@ -210,7 +210,7 @@ void effect_micNField(Canvas& canvas, const AudioFrame& audio, float time)
     {
         Point3 p = canvas.ring_position(i);
 
-        float n = Field::noise(p, 1.0f, audio.smoothed_level + time * .3);
+        float n = Field::noise(p, 1.0f, audio.smoothed_level + time * 0.3f);
 
         canvas.ring_pixel_hsv(
             i,
@@ -225,7 +225,7 @@ void effect_micNField(Canvas& canvas, const AudioFrame& audio, float time)
         {
             Point3 p = canvas.spoke_position(s, i);
 
-            float n = Field::noise(p, 0.5f, audio.smoothed_level + time * .3);
+            float n = Field::noise(p, 0.5f, audio.smoothed_level + time * 0.3f);
 
             canvas.spoke_pixel_hsv(
                 s,
@@ -342,7 +342,7 @@ void effect_palette(Canvas& canvas, float time, float hue)
 void effect_ambientNField(Canvas& canvas, float time, float noisescale, float huebase, float huerange, float timescale)
 {
     //float noisescale = 1.0f;
-    float field_offset = 1000.0;
+    float field_offset = 1000.0f;
     //float huebase = 220.0f;
     //float huerange = 360.0f;
     //float timescale = 0.1f;
@@ -356,7 +356,7 @@ void effect_ambientNField(Canvas& canvas, float time, float noisescale, float hu
 
         canvas.ring_pixel_hsv(
             i,
-            huebase + (f_h * f_h - 0.5) * huerange,
+            huebase + (f_h * f_h - 0.5f) * huerange,
             1.0f,
             f_b);
     }
@@ -373,7 +373,7 @@ void effect_ambientNField(Canvas& canvas, float time, float noisescale, float hu
             canvas.spoke_pixel_hsv(
                 s,
                 i,
-                huebase + (f_h * f_h - 0.5) * huerange,
+                huebase + (f_h * f_h - 0.5f) * huerange,
                 1.0f,
                 f_b);
         }

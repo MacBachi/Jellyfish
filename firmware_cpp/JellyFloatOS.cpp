@@ -102,10 +102,16 @@ void render_mode(JellConfig::DisplayMode mode, const JellState& s, const AudioFr
     switch (mode)
     {
     case JellConfig::DisplayMode::micLevelCheck:
-        printf(">Level: %f, RMS: %f, RMS_Min: %f, RMS_Max: %f, smoothed_peak: %f, smoothed_level: %f\n",
-               audio.level, audio.rms, audio.rms_min, audio.rms_max, audio.smoothed_peak, audio.smoothed_level);
+    {
+        // Every 16th frame, about 9 a second: one line per frame (~140/s) filled the USB
+        // serial faster than a terminal reads it, and core 1 then waits in printf.
+        static uint32_t level_lines = 0;
+        if ((level_lines++ & 15u) == 0)
+            printf(">Level: %f, RMS: %f, RMS_Min: %f, RMS_Max: %f, smoothed_peak: %f, smoothed_level: %f\n",
+                   audio.level, audio.rms, audio.rms_min, audio.rms_max, audio.smoothed_peak, audio.smoothed_level);
         effect_miclevelCheck(canvas, audio);
         break;
+    }
 
     case JellConfig::DisplayMode::LEDChannelTest:
         effect_LEDchanneltest(canvas);
@@ -231,6 +237,7 @@ void render_mode(JellConfig::DisplayMode mode, const JellState& s, const AudioFr
     bool fading = false;
     uint64_t fade_start_us = 0;
     float mix = 1.0f;
+    int64_t last_anim_us = -1;
 
     while (true)
     {
@@ -264,7 +271,13 @@ void render_mode(JellConfig::DisplayMode mode, const JellState& s, const AudioFr
 
         // Master time: the AP's clock, which every station follows via time_offset_us.
         const int64_t master_us = (int64_t)time_us_64() + s.time_offset_us;
-        const float time = (float)master_us * 1e-6f;
+        int64_t anim_us = master_us % JellConfig::ANIMATION_WRAP_US;
+        if (anim_us < 0) anim_us += JellConfig::ANIMATION_WRAP_US;
+        const float time = (float)anim_us * 1e-6f;
+        // A clock that went back by more than a few seconds wrapped (or the AP changed and
+        // master time jumped): blend over the jump like a mode change.
+        const bool clock_jumped = last_anim_us >= 0 && anim_us + 5000000 < last_anim_us;
+        last_anim_us = anim_us;
 
         // The bloom's tempo, when the AP has told us one: its phase runs on master time, so
         // every jelly breathes together, and a jelly that just joined is in step at once.
@@ -298,15 +311,15 @@ void render_mode(JellConfig::DisplayMode mode, const JellState& s, const AudioFr
             continue;
         }
 
+        if ((mode != shown || clock_jumped) && shown != JellConfig::DisplayMode::Count)
+        {
+            canvas.begin_crossfade(fading ? mix : 1.0f);
+            fading = true;
+            fade_start_us = time_us_64();
+            mix = 0.0f;
+        }
         if (mode != shown)
         {
-            if (shown != JellConfig::DisplayMode::Count)
-            {
-                canvas.begin_crossfade(fading ? mix : 1.0f);
-                fading = true;
-                fade_start_us = time_us_64();
-                mix = 0.0f;
-            }
             if (mode == JellConfig::DisplayMode::Mic_Drops)
                 seen_network_beats = s.beat_count; // don't fire a stale beat on entry
             shown = mode;

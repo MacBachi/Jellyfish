@@ -162,6 +162,8 @@ final class JellyEngine {
         snapRing = ring; snapTentacles = tentacles; snapNoodles = noodles
     }
 
+    static let animationWrapUs: Int64 = 16_384 * 1_000_000
+
     static func effectiveMode(_ mode: JellyMode, masterUs: Int64) -> JellyMode {
         guard mode == .playlist else { return mode }
         let step = Int64(playlistStepS * 1e6)
@@ -177,7 +179,10 @@ final class JellyEngine {
         var dt = lastUs == 0 ? 0 : Double(nowUs - lastUs) * 1e-6
         lastUs = nowUs
         dt = min(dt, 0.1)
-        let time = Double(input.masterUs) * 1e-6
+        // Wrapped like the firmware's animation clock (JellConfig::ANIMATION_WRAP_US), so the
+        // picture matches the jellies after the AP has run for more than 4.5 h.
+        let w = JellyEngine.animationWrapUs
+        let time = Double((input.masterUs % w + w) % w) * 1e-6
         let mode = JellyEngine.effectiveMode(input.mode, masterUs: input.masterUs)
 
         if renderIdent(input) {

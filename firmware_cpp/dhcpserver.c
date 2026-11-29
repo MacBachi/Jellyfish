@@ -63,7 +63,7 @@
 #define PORT_DHCP_SERVER (67)
 #define PORT_DHCP_CLIENT (68)
 
-#define DEFAULT_LEASE_TIME_S (24 * 60 * 60) // in seconds
+#define DEFAULT_LEASE_TIME_S (2 * 60 * 60) // in seconds; short, so a phone that left frees its address the same evening
 
 #define MAC_LEN (6)
 #define MAKE_IP4(a, b, c, d) ((a) << 24 | (b) << 16 | (c) << 8 | (d))
@@ -194,6 +194,8 @@ static void dhcp_server_process(void *arg, struct udp_pcb *upcb, struct pbuf *p,
         goto ignore_request;
     }
 
+    // Zeroed first: opt_find walks the options up to the end of the buffer, not of the packet.
+    memset(&dhcp_msg, 0, sizeof(dhcp_msg));
     size_t len = pbuf_copy_partial(p, &dhcp_msg, sizeof(dhcp_msg), 0);
     if (len < DHCP_MIN_SIZE) {
         goto ignore_request;
@@ -271,9 +273,11 @@ static void dhcp_server_process(void *arg, struct udp_pcb *upcb, struct pbuf *p,
             d->lease[yi].expiry = (cyw43_hal_ticks_ms() + DEFAULT_LEASE_TIME_S * 1000) >> 16;
             dhcp_msg.yiaddr[3] = DHCPS_BASE_IP + yi;
             opt_write_u8(&opt, DHCP_OPT_MSG_TYPE, DHCPACK);
-            printf("DHCPS: client connected: MAC=%02x:%02x:%02x:%02x:%02x:%02x IP=%u.%u.%u.%u\n",
-                dhcp_msg.chaddr[0], dhcp_msg.chaddr[1], dhcp_msg.chaddr[2], dhcp_msg.chaddr[3], dhcp_msg.chaddr[4], dhcp_msg.chaddr[5],
-                dhcp_msg.yiaddr[0], dhcp_msg.yiaddr[1], dhcp_msg.yiaddr[2], dhcp_msg.yiaddr[3]);
+            // No printf here: this runs in lwIP's interrupt context, and USB stdio is not
+            // re-entrant. Net::poll() logs it.
+            memcpy(d->last_mac, dhcp_msg.chaddr, 6);
+            d->last_ip = dhcp_msg.yiaddr[3];
+            d->acks++;
             break;
         }
 
