@@ -8,6 +8,7 @@
 #include "lwip/apps/httpd.h"
 #include "lwip/apps/fs.h"
 #include "lwip/pbuf.h"
+#include "pico/time.h"
 
 #include "jell_canvas.hpp"
 #include "jell_net.hpp"
@@ -19,9 +20,12 @@ extern Canvas canvas; // the frame buffer core 1 draws into, see JellyFloatOS.cp
 namespace
 {
     constexpr size_t STATE_JSON_MAX = 3072; // 16 roster entries and the header fit with room to spare
+    constexpr size_t SMALL_JSON_MAX = 320;  // /api/ota.json, /api/findmy.json
     constexpr size_t CMD_MAX = 64;          // commands are short; network lines may be longer (NET_LINE_MAX)
     constexpr size_t BEGIN_MAX = 160;       // "<size> <128 hex digits>" for /api/ota/begin
     constexpr int POST_SLOTS = 4;           // concurrent POSTs; the page sends one at a time
+    // A POST whose connection died without httpd telling us (a reset) frees its slot after this.
+    constexpr uint64_t POST_STALE_US = 10000000;
 
     enum class PostKind : uint8_t { Cmd, FindMy, OtaBegin, OtaChunk, OtaFinish };
 
@@ -33,6 +37,9 @@ namespace
         char line[BEGIN_MAX];
         size_t len = 0;
         size_t max = CMD_MAX;
+        size_t expected = 0;  // Content-Length; a body that ends short was cut off
+        size_t received = 0;  // bytes that arrived, kept or not
+        uint64_t since_us = 0;
     };
     PostState posts[POST_SLOTS];
 
@@ -49,8 +56,59 @@ namespace
         return nullptr;
     }
 
-    // A generated file: the buffer is malloc'd here and freed in fs_close_custom.
-    bool serve(fs_file* file, char* buf, size_t len)
+    void release(PostState& p)
+    {
+        if (p.kind == PostKind::OtaChunk && ota_connection == p.connection)
+            ota_connection = nullptr;
+        p.connection = nullptr;
+    }
+
+    // ---- response buffers
+    // The generated files come from fixed buffers, not malloc: these callbacks run in lwIP's
+    // interrupt, and malloc takes a lock the main loop may be holding (mbedtls allocates all
+    // through a signature check), which would hang core 0 for good. httpd sends the data
+    // without copying it, so each buffer stays taken until httpd closes the file, and free
+    // buffers are handed out in turn rather than the same one again at once.
+    template <size_t SIZE, int COUNT>
+    struct Pool
+    {
+        char buf[COUNT][SIZE];
+        bool used[COUNT] = {};
+        int next = 0;
+
+        char* take()
+        {
+            for (int k = 0; k < COUNT; k++)
+            {
+                const int i = (next + k) % COUNT;
+                if (!used[i])
+                {
+                    used[i] = true;
+                    next = (i + 1) % COUNT;
+                    return buf[i];
+                }
+            }
+            return nullptr;
+        }
+        bool give_back(const char* p)
+        {
+            for (int i = 0; i < COUNT; i++)
+                if (p == buf[i])
+                {
+                    used[i] = false;
+                    return true;
+                }
+            return false;
+        }
+    };
+    Pool<STATE_JSON_MAX, 3> state_pool;
+    Pool<Canvas::FRAME_BYTES, 3> frame_pool;
+    Pool<SMALL_JSON_MAX, 6> small_pool;
+
+    // Every buffer in use: say so instead of a 404, which would read as "no such page".
+    const char BUSY[] = "HTTP/1.0 503 Service Unavailable\r\nContent-Length: 0\r\nRetry-After: 1\r\n\r\n";
+
+    bool serve(fs_file* file, const char* buf, size_t len)
     {
         file->data = buf;
         file->len = (int)len;
@@ -59,6 +117,15 @@ namespace
         // and HEADER_PERSISTENT makes it add Content-Length so the connection can stay open.
         file->flags = FS_FILE_FLAGS_HEADER_PERSISTENT;
         return true;
+    }
+
+    int serve_busy(fs_file* file)
+    {
+        file->data = BUSY;
+        file->len = (int)(sizeof BUSY - 1);
+        file->index = file->len;
+        file->flags = FS_FILE_FLAGS_HEADER_INCLUDED;
+        return 1;
     }
 }
 
@@ -69,56 +136,49 @@ extern "C" int fs_open_custom(fs_file* file, const char* name)
 {
     if (strcmp(name, "/api/state.json") == 0)
     {
-        char* buf = (char*)malloc(STATE_JSON_MAX);
+        char* buf = state_pool.take();
         if (buf == nullptr)
-            return 0;
+            return serve_busy(file);
         const size_t n = Net::write_status_json(buf, STATE_JSON_MAX);
         return serve(file, buf, n);
     }
 
     if (strcmp(name, "/api/frame.bin") == 0)
     {
-        char* buf = (char*)malloc(Canvas::FRAME_BYTES);
+        char* buf = frame_pool.take();
         if (buf == nullptr)
-            return 0;
+            return serve_busy(file);
         canvas.copy_frame((uint8_t*)buf);
         return serve(file, buf, Canvas::FRAME_BYTES);
     }
 
     if (strcmp(name, "/api/ota.json") == 0)
     {
-        char* buf = (char*)malloc(320);
-        if (buf == nullptr) return 0;
-        const size_t n = OTA::write_json(buf, 320);
+        char* buf = small_pool.take();
+        if (buf == nullptr)
+            return serve_busy(file);
+        const size_t n = OTA::write_json(buf, SMALL_JSON_MAX);
         return serve(file, buf, n);
     }
 
     if (strcmp(name, "/api/findmy.json") == 0)
     {
-        char* buf = (char*)malloc(256);
-        if (buf == nullptr) return 0;
-        const size_t n = FindMy::write_result_json(buf, 256);
-        serve(file, buf, n);
-        return 1;
+        char* buf = small_pool.take();
+        if (buf == nullptr)
+            return serve_busy(file);
+        const size_t n = FindMy::write_result_json(buf, SMALL_JSON_MAX);
+        return serve(file, buf, n);
     }
     if (strcmp(name, "/api/ok.json") == 0)
     {
         static const char ok[] = "{\"ok\":true}";
-        char* buf = (char*)malloc(sizeof ok);
-        if (buf == nullptr)
-            return 0;
-        memcpy(buf, ok, sizeof ok);
-        return serve(file, buf, sizeof ok - 1);
+        return serve(file, ok, sizeof ok - 1);
     }
 
     if (strcmp(name, "/400.txt") == 0)
     {
         static const char bad[] = "bad request";
-        char* buf = (char*)malloc(sizeof bad);
-        if (buf == nullptr)
-            return 0;
-        memcpy(buf, bad, sizeof bad);
-        return serve(file, buf, sizeof bad - 1);
+        return serve(file, bad, sizeof bad - 1);
     }
 
     return 0; // not ours: httpd looks in the flash file system next
@@ -126,7 +186,10 @@ extern "C" int fs_open_custom(fs_file* file, const char* name)
 
 extern "C" void fs_close_custom(fs_file* file)
 {
-    free((void*)file->data);
+    // Constant answers belong to no pool; give_back simply finds nothing for them.
+    const char* data = file->data;
+    if (!state_pool.give_back(data) && !frame_pool.give_back(data))
+        small_pool.give_back(data);
     file->data = nullptr;
 }
 
@@ -157,6 +220,13 @@ extern "C" err_t httpd_post_begin(void* connection, const char* uri, const char*
         snprintf(response_uri, response_uri_len, "/400.txt");
         return ERR_VAL;
     }
+    // httpd reuses the memory of a closed connection for the next one. A connection that was
+    // reset never reached httpd_post_finished, so its slot may still name this address: drop
+    // it, and any slot nobody has finished for a while.
+    const uint64_t now = time_us_64();
+    for (PostState& stale : posts)
+        if (stale.connection != nullptr && (stale.connection == connection || now - stale.since_us > POST_STALE_US))
+            release(stale);
     if (kind == PostKind::OtaChunk)
     {
         if (ota_connection != nullptr)
@@ -178,12 +248,17 @@ extern "C" err_t httpd_post_begin(void* connection, const char* uri, const char*
     p->kind = kind;
     p->len = 0;
     p->max = max;
+    p->expected = (size_t)content_len;
+    p->received = 0;
+    p->since_us = now;
     return ERR_OK;
 }
 
 extern "C" err_t httpd_post_receive_data(void* connection, pbuf* q)
 {
     PostState* p = post_for(connection);
+    if (p != nullptr)
+        p->received += q->tot_len;
     if (p != nullptr && p->kind == PostKind::OtaChunk)
     {
         const size_t room = sizeof ota_buf - ota_len;
@@ -208,13 +283,21 @@ extern "C" void httpd_post_finished(void* connection, char* response_uri, u16_t 
         snprintf(response_uri, response_uri_len, "/400.txt");
         return;
     }
-    p->connection = nullptr;
+    const bool complete = p->received == p->expected;
+    release(*p);
+
+    // httpd also calls this when the client went away mid-body. Then nothing happens: a
+    // partial chunk must not be written, nor half a command run.
+    if (!complete)
+    {
+        snprintf(response_uri, response_uri_len, "/400.txt");
+        return;
+    }
 
     // Over-the-air update: every answer is the update status, refused or not.
     if (p->kind == PostKind::OtaChunk)
     {
-        ota_connection = nullptr;
-        if (ota_len > 4)
+        if (ota_len > 4 && ota_len == p->expected)
         {
             uint32_t offset;
             memcpy(&offset, ota_buf, 4); // little-endian, like the chip

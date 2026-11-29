@@ -51,6 +51,7 @@ add_executable(JellyFloatOS
         jell_web.cpp
         jell_findmy.cpp
         jell_settings.cpp
+        jell_flash.cpp
         jell_ota.cpp
         dhcpserver.c
 )

@@ -729,7 +729,9 @@ namespace
     {
         char* end;
         const float v = strtof(p, &end);
-        if (end == p)
+        // strtof takes "nan" and "inf", and NaN slips through every `v < lo ? lo : ...`
+        // clamp; one would end up in STATE, the settings and the status JSON of every jelly.
+        if (end == p || !std::isfinite(v))
             return false;
         p = end;
         out = v;
@@ -794,6 +796,11 @@ namespace
             changed = true;
             log("mode %d from the AP", mode);
         }
+        // The same bounds as the BRIGHT, HUE and CYCLE commands: an AP is only another jelly.
+        bright = bright < 0.0f ? 0.0f : (bright > 1.0f ? 1.0f : bright);
+        hue = fmodf(hue, 360.0f);
+        if (hue < 0.0f) hue += 360.0f;
+        cycle = cycle < 1.0f ? 1.0f : (cycle > 3600.0f ? 3600.0f : cycle);
         if (state.brightness != bright) { state.brightness = bright; changed = true; }
         if (state.hue_offset != hue) { state.hue_offset = hue; changed = true; }
         if (state.cycle_period_s != cycle) { state.cycle_period_s = cycle; changed = true; }
@@ -1344,7 +1351,9 @@ void Net::poll()
         const float own_period = g_local_tempo_period_s;
         if (state.tempo_period_us != 0)
         {
-            const float age_s = (float)(now - state.tempo_rx_local_us) * 1e-6f;
+            // `now` was taken before this poll handled its lines; a TEMPO among them is newer.
+            const uint64_t t = time_us_64();
+            const float age_s = t > state.tempo_rx_local_us ? (float)(t - state.tempo_rx_local_us) * 1e-6f : 0.0f;
             log("tempo: own %.0f bpm conf %.2f, AP's %.0f bpm conf %.2f (%.1f s old), using %s",
                 own_period > 0.0f ? 60.0f / own_period : 0.0f, g_local_conf,
                 6e7f / (float)state.tempo_period_us, state.tempo_conf, age_s,

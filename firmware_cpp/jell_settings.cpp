@@ -6,6 +6,7 @@
 #include "hardware/flash.h"
 #include "hardware/watchdog.h"
 #include "jell_config.hpp"
+#include "jell_flash.hpp"
 
 namespace
 {
@@ -149,14 +150,7 @@ void Settings::poll()
         return;
     }
 
-    // Park core 1 between two frames so the flash lockout cannot land mid LED push.
-    g_core1_park = true;
-    const uint64_t wait_start = time_us_64();
-    while (!g_core1_parked && time_us_64() - wait_start < 200000)
-        tight_loop_contents();
-    const int rc = flash_safe_execute(write_record, &g_wanted, 2000);
-    g_core1_park = false;
-    watchdog_update();
+    const int rc = JellFlash::safe_execute(write_record, &g_wanted);
 
     g_written_us = time_us_64();
     if (rc != PICO_OK)

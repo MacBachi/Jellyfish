@@ -21,6 +21,7 @@
 
 #include "jell_config.hpp"
 #include "jell_state.hpp"
+#include "jell_flash.hpp"
 #include "ota/ota_pubkey.h"
 
 namespace
@@ -41,6 +42,7 @@ namespace
 
     int g_running = -1;            // partition we booted from; -1 = no partition table
     bool g_buy_pending = false;    // booted on trial, not confirmed yet
+    bool g_buy_failed = false;     // confirming failed: the other partition is still our fallback
     uint64_t g_boot_us = 0;
 
     volatile State g_ota = State::Idle;
@@ -56,6 +58,16 @@ namespace
     volatile bool g_chunk_ready = false;
     volatile bool g_finish_requested = false;
     uint64_t g_reboot_at_us = 0;
+
+    // The image's first 4 KB (with the IMAGE_DEF block the bootrom looks for) stay in RAM
+    // until the signature has been checked. Only then does sector 0 of the target get
+    // written, with the try-before-you-buy flag set. Until that moment the target partition
+    // holds no bootable image, so nothing unsigned or half-written can ever be picked by the
+    // bootrom, whatever happens to the transfer.
+    uint8_t g_head[OTA::CHUNK];
+    uint32_t g_head_len = 0;
+    // Erase sector 0 of the target (at begin and after a failure), from the main loop.
+    volatile bool g_erase_head_pending = false;
 
     uint32_t offset_of(int partition)
     {
@@ -74,6 +86,7 @@ namespace
     {
         g_error = why;
         g_ota = State::Failed;
+        g_erase_head_pending = true; // no trace of the attempt may stay bootable
         printf("ota: failed: %s\n", why);
     }
 
@@ -96,14 +109,21 @@ namespace
 
     bool flash_op(const FlashOp& op)
     {
-        g_core1_park = true;
-        const uint64_t start = time_us_64();
-        while (!g_core1_parked && time_us_64() - start < 200000)
-            tight_loop_contents();
-        const int rc = flash_safe_execute(do_flash_op, const_cast<FlashOp*>(&op), 2000);
-        g_core1_park = false;
-        watchdog_update();
-        return rc == PICO_OK;
+        return JellFlash::safe_execute(do_flash_op, const_cast<FlashOp*>(&op)) == PICO_OK;
+    }
+
+    // The target partition is ours to overwrite only when we do not depend on it: while a
+    // trial boot is unconfirmed it holds the image the bootrom falls back to.
+    bool target_is_free() { return !g_buy_pending && !g_buy_failed; }
+
+    void erase_target_head()
+    {
+        g_erase_head_pending = false;
+        if (!OTA::capable() || !target_is_free())
+            return;
+        const FlashOp op = {target_offset(), nullptr, 0};
+        if (!flash_op(op))
+            printf("ota: erasing the start of partition %d failed\n", target_partition());
     }
 
     // ---- the image
@@ -124,11 +144,19 @@ namespace
         return -1;
     }
 
-    bool signature_ok(const uint8_t* image, uint32_t len)
+    // The image is g_head (in RAM) followed by the rest, in flash.
+    bool signature_ok(const uint8_t* rest, uint32_t len)
     {
         uint8_t hash[32];
         watchdog_update();
-        if (mbedtls_sha256(image, len, hash, 0) != 0)
+        mbedtls_sha256_context sha;
+        mbedtls_sha256_init(&sha);
+        int hrc = mbedtls_sha256_starts(&sha, 0);
+        if (hrc == 0) hrc = mbedtls_sha256_update(&sha, g_head, g_head_len);
+        if (hrc == 0 && len > g_head_len) hrc = mbedtls_sha256_update(&sha, rest + g_head_len, len - g_head_len);
+        if (hrc == 0) hrc = mbedtls_sha256_finish(&sha, hash);
+        mbedtls_sha256_free(&sha);
+        if (hrc != 0)
             return false;
         watchdog_update();
 
@@ -161,6 +189,15 @@ namespace
             g_chunk_ready = false;
             return; // refused in chunk() already; nothing to do
         }
+        if (off == 0)
+        {
+            // The first chunk waits in RAM; sector 0 was erased by begin.
+            memcpy(g_head, g_chunk, len);
+            g_head_len = len;
+            g_written = len;
+            g_chunk_ready = false;
+            return;
+        }
         // Flash programs whole pages: pad the last chunk with erased bytes.
         const uint32_t padded = (len + FLASH_PAGE_SIZE - 1) / FLASH_PAGE_SIZE * FLASH_PAGE_SIZE;
         memset(g_chunk + len, 0xFF, padded - len);
@@ -185,7 +222,7 @@ namespace
         const uint8_t* image = raw_flash(target_offset());
         printf("ota: %lu bytes in partition %d, checking the signature\n", (unsigned long)g_size, target_partition());
 
-        const int flags_at = image_type_flags_at(image, g_size);
+        const int flags_at = image_type_flags_at(g_head, g_head_len);
         if (flags_at < 0)
         {
             fail("not a JellyFloatOS image");
@@ -197,8 +234,10 @@ namespace
             return;
         }
 
-        // Mark it try-before-you-buy, so the bootrom falls back if it never confirms itself.
-        memcpy(g_chunk, image, OTA::CHUNK);
+        // Now sector 0: the head, marked try-before-you-buy, so the bootrom falls back if
+        // the new image never confirms itself.
+        memset(g_chunk, 0xFF, OTA::CHUNK);
+        memcpy(g_chunk, g_head, g_head_len);
         uint16_t flags;
         memcpy(&flags, g_chunk + flags_at, 2);
         flags |= PICOBIN_IMAGE_TYPE_EXE_TBYB_BITS;
@@ -217,6 +256,20 @@ namespace
 
     // A trial boot has proven itself: LEDs running, radio up, a few seconds in. Confirm it,
     // then retire the old image so the bootrom never picks it again.
+    struct BuyOp
+    {
+        int rc;
+    };
+
+    void do_buy(void* param)
+    {
+        // The bootrom rewrites our first sector: flash must be quiet, and core 1 must not
+        // run from flash meanwhile, which its park loop does. flash_safe_execute has it
+        // waiting in RAM.
+        static uint8_t work[4096];
+        static_cast<BuyOp*>(param)->rc = rom_explicit_buy(work, sizeof work);
+    }
+
     void buy_if_due()
     {
         if (!g_buy_pending)
@@ -224,22 +277,19 @@ namespace
         if (time_us_64() - g_boot_us < 5000000 || g_core1_frames < 100)
             return;
         g_buy_pending = false;
-        static uint8_t work[4096];
-        g_core1_park = true;
-        const uint64_t start = time_us_64();
-        while (!g_core1_parked && time_us_64() - start < 200000)
-            tight_loop_contents();
-        const int rc = rom_explicit_buy(work, sizeof work);
-        g_core1_park = false;
-        watchdog_update();
+        BuyOp op = {BOOTROM_OK};
+        const int lock = JellFlash::safe_execute(do_buy, &op);
+        const int rc = lock != PICO_OK ? lock : op.rc;
         if (rc != BOOTROM_OK)
         {
-            printf("ota: confirming the update failed (%d)\n", rc);
+            // Keep the old image: the bootrom may still need it on the next restart.
+            g_buy_failed = true;
+            printf("ota: confirming the update failed (%d); no new update until a restart\n", rc);
             return;
         }
         const int other = g_running == 0 ? 1 : 0;
-        const FlashOp op = {offset_of(other), nullptr, 0};
-        flash_op(op);
+        const FlashOp retire = {offset_of(other), nullptr, 0};
+        flash_op(retire);
         printf("ota: update confirmed, partition %d retired\n", other);
     }
 }
@@ -267,6 +317,8 @@ bool OTA::capable()
 void OTA::poll()
 {
     buy_if_due();
+    if (g_erase_head_pending)
+        erase_target_head();
     if (g_chunk_ready)
         write_pending_chunk();
     if (g_finish_requested)
@@ -290,6 +342,12 @@ bool OTA::begin(const char* args)
     }
     if (g_ota == State::Verifying || g_ota == State::Rebooting || g_chunk_ready)
         return false;
+    if (!target_is_free())
+    {
+        g_error = g_buy_pending ? "still confirming the last update; try again in a few seconds"
+                                : "the last update is not confirmed; restart the jelly first";
+        return false;
+    }
     char* end;
     const unsigned long size = strtoul(args, &end, 10);
     while (*end == ' ') end++;
@@ -311,7 +369,9 @@ bool OTA::begin(const char* args)
     }
     g_size = (uint32_t)size;
     g_written = 0;
+    g_head_len = 0;
     g_error = "";
+    g_erase_head_pending = true; // a bootable leftover from an earlier attempt goes first
     g_ota = State::Receiving;
     printf("ota: receiving %lu bytes for partition %d\n", size, target_partition());
     return true;
@@ -321,7 +381,10 @@ bool OTA::chunk(uint32_t offset, const uint8_t* data, uint32_t len)
 {
     if (g_ota != State::Receiving || g_chunk_ready)
         return false;
+    // Whole chunks only, except the last: a body cut short must never be taken for data.
     if (len == 0 || len > CHUNK || offset != g_written || offset % CHUNK != 0 || offset + len > g_size)
+        return false;
+    if (len != CHUNK && offset + len != g_size)
         return false;
     memcpy(g_chunk, data, len);
     g_chunk_off = offset;

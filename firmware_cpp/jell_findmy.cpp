@@ -4,6 +4,7 @@
 #include "pico/stdlib.h"
 #include "pico/flash.h"
 #include "hardware/flash.h"
+#include "jell_flash.hpp"
 #include "btstack.h"
 
 namespace
@@ -272,7 +273,7 @@ void FindMy::poll()
         printf("FindMy: provisioning window closed\n");
     }
     if (!g_pending) return;
-    const int rc = flash_safe_execute(write_record, &g_pending_record, 2000);
+    const int rc = JellFlash::safe_execute(write_record, &g_pending_record);
     g_pending = false;
     g_window_open = false;
     if (rc != PICO_OK)
